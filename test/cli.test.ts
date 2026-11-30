@@ -69,8 +69,8 @@ describe("Use Agent CLI", () => {
       credentialStore: new MemoryCredentialStore(),
     });
 
-    expect(exitCode).toBe(3);
-    expect(stderr.value).toContain("CODESPRING_AGENTS_API_KEY");
+    expect(exitCode).toBe(2);
+    expect(stderr.value).toContain("Unsupported option");
     expect(stderr.value).not.toContain("secret");
   });
 

@@ -1,3 +1,4 @@
+export type * from "./management-types";
 export interface ChatGPTPlanSelection { source: "chatgpt_plan"; model: string; grantId: string }
 export interface ChatGPTPlanStatus {
   eligible: boolean;
@@ -259,6 +260,8 @@ export interface CreateAgentOptions {
 
 export interface RequestOptions {
   signal?: AbortSignal;
+  /** Reuse for retries of the same management mutation. */
+  operationId?: string;
 }
 
 export interface SubmitOptions extends RequestOptions {
@@ -325,6 +328,7 @@ export interface ManagedAgentRevision {
     modelName: string;
   }>;
   skills: Array<{ skillId: string; revisionId: string }>;
+  knowledgeBases?: Array<{ knowledgeBaseId: string; revisionId: string }>;
   assetResolver: AgentAssetResolver | null;
   createdAt: string;
 }
@@ -338,6 +342,9 @@ export interface ManagedAgent extends ManagedAgentSummary {
   skillIds: string[];
   currentRevision: ManagedAgentRevision | null;
   hasUnpublishedChanges: boolean;
+  knowledgeBaseIds?: string[];
+  maxModelSteps?: number;
+  maxToolCalls?: number;
 }
 
 export interface AgentDraftInput {
@@ -610,6 +617,7 @@ export interface CreateManagedSkillInput {
 }
 export interface SkillRevisionInput {
   operationId?: string;
+  expectedRevisionId?: string;
   package: ManagedSkillPackageInput;
   contextBudgetChars?: number;
 }

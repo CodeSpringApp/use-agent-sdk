@@ -1,3 +1,5 @@
+import { runManagementCommand, ManagementCommandError } from "./cli-management";
+import { runDiagnosticCommand, DiagnosticCommandError } from "./cli-diagnostics";
 import { connectChatGPTLocally } from "./cli-chatgpt";
 import { createAgent } from "./agent";
 import { createHash } from "node:crypto";
@@ -54,6 +56,18 @@ export async function runCli(
   try {
     if (!group || group === "help" || group === "--help" || group === "-h") {
       stdout.write(helpText);
+      return 0;
+    }
+
+    const commandContext = { getClient: () => authenticatedClient(environment, authDependencies(dependencies, environment, stderr)), ...(dependencies.sleep ? {sleep:dependencies.sleep} : {}) };
+    const diagnostic = await runDiagnosticCommand(args, commandContext);
+    if (diagnostic.handled) {
+      writeResult(stdout,json,diagnostic.data,diagnostic.human ?? `${JSON.stringify(diagnostic.data,null,2)}\n`);
+      return diagnostic.exitCode ?? 0;
+    }
+    const management = await runManagementCommand(args, commandContext);
+    if (management.handled) {
+      writeResult(stdout,json,management.data,management.human);
       return 0;
     }
 
@@ -282,7 +296,7 @@ export async function runCli(
       return 0;
     }
 
-    throw new CliError(2, "unknown_command", `Unknown command: ${args.join(" ")}`);
+    throw new CliError(2, "unknown_command", "Unknown command. Run use-agent help or use-agent commands search.");
   } catch (error) {
     const normalized = normalizeError(error);
     if (json) {
@@ -300,6 +314,14 @@ async function runSkills(
   context: { stdout: Writable; stderr: Writable; json: boolean; homeDirectory?: string },
 ): Promise<number> {
   const catalog = await loadCatalog();
+  if (action === "search") {
+    const query=positional(args).join(" ").trim().toLowerCase();
+    if (!query) throw new CliError(2,"query_required","Use skills search <task>");
+    const terms=query.split(/\s+/u);
+    const skills=catalog.skills.filter(skill=>terms.every(term=>`${skill.name} ${skill.description}`.toLowerCase().includes(term))).map(({path:_path,sha256:_sha256,...skill})=>skill);
+    writeResult(context.stdout,context.json,{packageVersion:catalog.packageVersion,skills},skills.map(s=>`${s.name}\t${s.description}`).join("\n")+"\n");
+    return 0;
+  }
   if (action === "list") {
     writeResult(
       context.stdout,
@@ -477,6 +499,7 @@ class CliError extends Error {
 }
 
 function normalizeError(error: unknown): { exitCode: number; code: string; message: string; requestId?: string } {
+  if (error instanceof ManagementCommandError || error instanceof DiagnosticCommandError) return { exitCode:error.exitCode,code:error.code,message:error.message };
   if (error instanceof CliError) return { exitCode: error.exitCode, code: error.code, message: error.message };
   if (error instanceof CliAuthError) return { exitCode: 3, code: error.code, message: error.message };
   if (error instanceof AgentError) {
@@ -489,6 +512,21 @@ function normalizeError(error: unknown): { exitCode: number; code: string; messa
 const helpText = `Use Agent CLI
 
 Usage:
+  use-agent commands search [TASK] [--json]
+  use-agent schema GROUP ACTION [--json]
+  use-agent context [--json]
+  use-agent explain agent ID [--json]
+  use-agent doctor --live [--agent ID] [--json]
+  use-agent test agent ID@REVISION --message TEXT [--expect TEXT] [--timeout SECONDS] --yes [--include-output] [--json]
+  use-agent agents create|update|publish|status [ID] --file INPUT.json --dry-run|--yes [--json]
+  use-agent agents revisions ID [--limit N] [--cursor CURSOR] [--json]
+  use-agent tools create|publish|status [ID] --file INPUT.json --dry-run|--yes [--json]
+  use-agent agent-skills list|get|files|read|validate|create|publish|status ...
+  use-agent models list|get|revisions|create|publish|status ...
+  use-agent providers list [--json]
+  use-agent knowledge list|get|create|add-source|get-source|update-source|remove-source|status|search ...
+  use-agent skills search TASK [--json]
+  Use schema GROUP ACTION for exact flags and input fields. Mutation files need a stable operationId.
   use-agent chatgpt status|models|metrics [--json]
   use-agent chatgpt connect|disconnect --yes [--json]
   use-agent capabilities [--json]

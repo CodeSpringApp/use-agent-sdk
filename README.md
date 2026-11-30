@@ -381,6 +381,30 @@ It uses mock responses and never sends model requests.
 
 ## CLI and coding-agent skill
 
+Version 0.23 adds a complete setup workflow for an existing provider connection.
+Your coding assistant can discover commands, prepare configuration, create a model,
+attach skills and shared knowledge, then publish and test an exact agent version.
+See the [setup guide](./docs/cli-agent-setup.md) for a runnable example.
+
+```sh
+use-agent commands search "create an agent" --json
+use-agent schema agents create --json
+use-agent skills get app-builder
+use-agent context --json
+use-agent doctor --live --json
+```
+
+CLI mutations use a JSON file containing a stable `operationId`. Preview with
+`--dry-run`, then execute the reviewed file with `--yes`. A preview validates local
+syntax only. `test agent ID@REVISION --message TEXT --yes` runs a real bounded turn
+and reports completion, output matching and timings. It can invoke configured tools.
+
+The server SDK also exposes `client.context`, `client.providerConnections`,
+`client.modelProfiles` and `client.knowledge`. Knowledge attached to an agent is
+shared reference material. Private per-user memory requires the separate
+application integration described in `use-agent skills get personal-memory`.
+
+
 The package installs a `use-agent` executable and exports a testable Node-only
 entrypoint at `@codespring-app/use-agent/cli`.
 

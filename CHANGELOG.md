@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.23.0
+
+- Add offline command search and input schemas for coding assistants.
+- Manage agent drafts and versions, tools, hosted skills, saved models and file knowledge through the CLI.
+- Expose model profiles, provider metadata, knowledge management and verified workspace context in the server SDK.
+- Require explicit mutation files and stable operation IDs for CLI writes, with offline previews.
+- Add live metadata diagnostics and bounded tests of exact agent versions, including timing and completion receipts.
+- Ship setup, shared knowledge, personal memory, release and diagnostics skills with a complete setup guide.
+
+The new context, provider listing and model management commands require the corresponding runtime update. Personal memory still requires application-owned storage and identity integration.
+
 ## 0.22.1
 
 - Retry CLI refresh throttling with bounded backoff and preserve the saved login.

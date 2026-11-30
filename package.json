@@ -1,6 +1,6 @@
 {
   "name": "@codespring-app/use-agent",
-  "version": "0.22.1",
+  "version": "0.23.0",
   "description": "Server and React SDKs for the CodeSpring Agents runtime",
   "license": "UNLICENSED",
   "repository": {
@@ -18,7 +18,8 @@
     "skills",
     "docs/screenshots",
     "README.md",
-    "CHANGELOG.md"
+    "CHANGELOG.md",
+    "docs/cli-agent-setup.md"
   ],
   "exports": {
     ".": {

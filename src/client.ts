@@ -1,3 +1,6 @@
+import type { RuntimeContext, ProviderConnection, ModelProfile, ModelProfileRevision, CreateModelProfileInput,
+ ModelProfileRevisionInput, ModelProfileStatus, KnowledgeBase, KnowledgeBaseSummary, CreateKnowledgeBaseInput,
+ AddKnowledgeSourceInput, UpdateKnowledgeSourceInput, KnowledgeSourceDocument, KnowledgeBaseStatus, KnowledgeSearchResponse } from "./management-types";
 import type { ChatGPTPlanStatus, ChatGPTPlanModels, ChatGPTPlanAuthorization, ChatGPTPlanMetrics } from "./types";
 import type { CreateSessionOptions, RuntimeCapabilities, SessionWorkspace, WorkspaceFileContent } from "./types";
 import type { ProviderModelPage, ProviderModelOptions, ProviderModelValidation } from "./types";
@@ -594,6 +597,35 @@ export class AgentClient {
     get: (sessionId: string): AgentSession => new AgentSession(this.transport, sessionId),
   };
 
+  /** Read the authenticated workspace, environment and effective permissions. */
+  readonly context = { get: (options: RequestOptions = {}): Promise<RuntimeContext> => this.transport.request("/v1/context", requestInit(options)) };
+
+  /** Requires provider_connections:read. Credential values are never returned. */
+  readonly providerConnections = {
+    list: (options: PageOptions = {}): Promise<Page<ProviderConnection>> => this.transport.request(`/v1/provider-connections${pageQuery(options)}`,requestInit(options)),
+  };
+
+  readonly modelProfiles = {
+    list: (options: PageOptions = {}): Promise<Page<ModelProfile>> => this.transport.request(`/v1/model-profiles${pageQuery(options)}`,requestInit(options)),
+    get: (id: string, options: RequestOptions = {}): Promise<ModelProfile> => this.transport.request(`/v1/model-profiles/${encodeURIComponent(id)}`,requestInit(options)),
+    revisions: (id: string, options: PageOptions = {}): Promise<Page<ModelProfileRevision>> => this.transport.request(`/v1/model-profiles/${encodeURIComponent(id)}/revisions${pageQuery(options)}`,requestInit(options)),
+    create: (input: CreateModelProfileInput, options: RequestOptions = {}): Promise<ModelProfile> => this.transport.request("/v1/model-profiles",{method:"POST",body:JSON.stringify(withOperationId(input)),...requestInit(options)}),
+    publish: (id: string, input: ModelProfileRevisionInput, options: RequestOptions = {}): Promise<ModelProfile> => this.transport.request(`/v1/model-profiles/${encodeURIComponent(id)}/revisions`,{method:"POST",body:JSON.stringify(withOperationId(input)),...requestInit(options)}),
+    setStatus: (id: string, status: Exclude<ModelProfileStatus, "draft">, options: RequestOptions = {}): Promise<ModelProfile> => this.transport.request(`/v1/model-profiles/${encodeURIComponent(id)}/status`,{method:"POST",body:JSON.stringify({operationId:options.operationId??randomIdempotencyKey(),status}),...requestInit(options)}),
+  };
+
+  readonly knowledge = {
+    list: (options: PageOptions = {}): Promise<Page<KnowledgeBaseSummary>> => this.transport.request(`/v1/knowledge-bases${pageQuery(options)}`,requestInit(options)),
+    get: (id: string, options: RequestOptions = {}): Promise<KnowledgeBase> => this.transport.request(`/v1/knowledge-bases/${encodeURIComponent(id)}`,requestInit(options)),
+    create: (input: CreateKnowledgeBaseInput, options: RequestOptions = {}): Promise<KnowledgeBase> => this.transport.request("/v1/knowledge-bases",{method:"POST",body:JSON.stringify(withOperationId(input)),...requestInit(options)}),
+    addSource: (id: string, input: AddKnowledgeSourceInput, options: RequestOptions = {}): Promise<KnowledgeBase> => this.transport.request(`/v1/knowledge-bases/${encodeURIComponent(id)}/sources`,{method:"POST",body:JSON.stringify(withOperationId(input)),...requestInit(options)}),
+    getSource: (id: string, sourceId: string, options: RequestOptions & {revisionId?:string} = {}): Promise<KnowledgeSourceDocument> => this.transport.request(`/v1/knowledge-bases/${encodeURIComponent(id)}/sources/${encodeURIComponent(sourceId)}${options.revisionId?"?revisionId="+encodeURIComponent(options.revisionId):""}`,requestInit(options)),
+    updateSource: (id: string, sourceId: string, input: UpdateKnowledgeSourceInput, options: RequestOptions = {}): Promise<KnowledgeBase> => this.transport.request(`/v1/knowledge-bases/${encodeURIComponent(id)}/sources/${encodeURIComponent(sourceId)}/revisions`,{method:"POST",body:JSON.stringify(withOperationId(input)),...requestInit(options)}),
+    removeSource: (id: string, sourceId: string, options: RequestOptions = {}): Promise<KnowledgeBase> => this.transport.request(`/v1/knowledge-bases/${encodeURIComponent(id)}/sources/${encodeURIComponent(sourceId)}/remove`,{method:"POST",body:JSON.stringify({operationId:options.operationId??randomIdempotencyKey()}),...requestInit(options)}),
+    setStatus: (id: string, status: KnowledgeBaseStatus, options: RequestOptions = {}): Promise<KnowledgeBase> => this.transport.request(`/v1/knowledge-bases/${encodeURIComponent(id)}/status`,{method:"POST",body:JSON.stringify({operationId:options.operationId??randomIdempotencyKey(),status}),...requestInit(options)}),
+    search: (id: string, input: {query:string;limit?:number}, options: RequestOptions = {}): Promise<KnowledgeSearchResponse> => this.transport.request(`/v1/knowledge-bases/${encodeURIComponent(id)}/search`,{method:"POST",body:JSON.stringify(input),...requestInit(options)}),
+  };
+
   /** Requires provider_connections:read. Uses stored keys only on the server. */
   readonly providerModels = {
     list: (connectionId: string, options: ProviderModelOptions = {}): Promise<ProviderModelPage> => {
@@ -646,7 +678,7 @@ export class AgentClient {
     publish: (agentId: string, options: RequestOptions = {}): Promise<ManagedAgent> =>
       this.transport.request(`/v1/agents/${encodeURIComponent(agentId)}/publish`, {
         method: "POST",
-        body: JSON.stringify({ operationId: randomIdempotencyKey() }),
+        body: JSON.stringify({ operationId: options.operationId ?? randomIdempotencyKey() }),
         ...requestInit(options),
       }),
     setStatus: (
@@ -656,7 +688,7 @@ export class AgentClient {
     ): Promise<ManagedAgent> =>
       this.transport.request(`/v1/agents/${encodeURIComponent(agentId)}/status`, {
         method: "POST",
-        body: JSON.stringify({ operationId: randomIdempotencyKey(), status }),
+        body: JSON.stringify({ operationId: options.operationId ?? randomIdempotencyKey(), status }),
         ...requestInit(options),
       }),
   };
@@ -695,7 +727,7 @@ export class AgentClient {
     ): Promise<ManagedTool> =>
       this.transport.request(`/v1/tools/${encodeURIComponent(toolId)}/status`, {
         method: "POST",
-        body: JSON.stringify({ operationId: randomIdempotencyKey(), status }),
+        body: JSON.stringify({ operationId: options.operationId ?? randomIdempotencyKey(), status }),
         ...requestInit(options),
       }),
   };
@@ -720,7 +752,7 @@ export class AgentClient {
     revoke: (connectionId: string, options: RequestOptions = {}): Promise<ManagedMcpAuthConnection> =>
       this.transport.request(`/v1/mcp-auth-connections/${encodeURIComponent(connectionId)}/revoke`, {
         method: "POST",
-        body: JSON.stringify({ operationId: randomIdempotencyKey() }),
+        body: JSON.stringify({ operationId: options.operationId ?? randomIdempotencyKey() }),
         ...requestInit(options),
       }),
   };
@@ -761,13 +793,13 @@ export class AgentClient {
     refresh: (serverId: string, options: RequestOptions = {}): Promise<ManagedMcpServer> =>
       this.transport.request(`/v1/mcp-servers/${encodeURIComponent(serverId)}/refresh`, {
         method: "POST",
-        body: JSON.stringify({ operationId: randomIdempotencyKey() }),
+        body: JSON.stringify({ operationId: options.operationId ?? randomIdempotencyKey() }),
         ...requestInit(options),
       }),
     setStatus: (serverId: string, status: Exclude<ManagedMcpServerStatus, "error">, options: RequestOptions = {}): Promise<ManagedMcpServer> =>
       this.transport.request(`/v1/mcp-servers/${encodeURIComponent(serverId)}/status`, {
         method: "POST",
-        body: JSON.stringify({ operationId: randomIdempotencyKey(), status }),
+        body: JSON.stringify({ operationId: options.operationId ?? randomIdempotencyKey(), status }),
         ...requestInit(options),
       }),
     beginOAuth: (
@@ -795,7 +827,7 @@ export class AgentClient {
     ): Promise<ManagedMcpAuthConnection> =>
       this.transport.request(`/v1/mcp-auth-connections/${encodeURIComponent(connectionId)}/oauth/disconnect`, {
         method: "POST",
-        body: JSON.stringify({ operationId: randomIdempotencyKey() }),
+        body: JSON.stringify({ operationId: options.operationId ?? randomIdempotencyKey() }),
         ...requestInit(options),
       }),
   };
@@ -830,7 +862,7 @@ export class AgentClient {
     setStatus: (skillId: string, status: ManagedSkillStatus, options: RequestOptions = {}): Promise<ManagedSkill> =>
       this.transport.request(`/v1/skills/${encodeURIComponent(skillId)}/status`, {
         method: "POST",
-        body: JSON.stringify({ operationId: randomIdempotencyKey(), status }),
+        body: JSON.stringify({ operationId: options.operationId ?? randomIdempotencyKey(), status }),
         ...requestInit(options),
       }),
   };

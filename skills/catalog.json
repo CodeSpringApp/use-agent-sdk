@@ -1,12 +1,12 @@
 {
   "schemaVersion": 1,
-  "packageVersion": "0.22.1",
+  "packageVersion": "0.23.0",
   "skills": [
     {
       "name": "app-builder",
       "description": "Build and verify a CodeSpring Agents application with hosted or assisted self-hosted deployment.",
       "path": "content/app-builder.md",
-      "sha256": "b12ae680b78b57bdf6c19809aef0504d578429e1d479899fc53e51e2bf245f9e"
+      "sha256": "fb75f6649303467520511228d80541e6bd98f6e6b42eb334051a11c999db2d3e"
     },
     {
       "name": "customer-tools",
@@ -24,13 +24,43 @@
       "name": "control-plane",
       "description": "Inspect and safely manage control-plane resources.",
       "path": "content/control-plane.md",
-      "sha256": "038ea1d6c0c986d8c66d7b9d75b1cb44edcca56d3cf9aa13a75f083d49b8f579"
+      "sha256": "0aa8cbe27f6ad15dc208669f34bd98fe38c3e062490848e2ee8cb064c85409f6"
     },
     {
       "name": "workspace",
       "description": "Use experimental session workspaces, file APIs, React workbench, and CLI with explicit ownership and deployment checks.",
       "path": "content/workspace.md",
       "sha256": "971dd6a3a3c9700296628842d1d3430125c4b19df23e7dec27946bcb804e7ebb"
+    },
+    {
+      "name": "agent-concepts",
+      "description": "Explain instructions, hosted skills, shared knowledge, personal memory and agent versions.",
+      "path": "content/agent-concepts.md",
+      "sha256": "79d5c3ec246459bf99801b5409db0672b77dc83fec3069d4c48e4a906244515a"
+    },
+    {
+      "name": "knowledge-setup",
+      "description": "Inspect shared knowledge and guide dashboard setup without confusing it with private memory.",
+      "path": "content/knowledge-setup.md",
+      "sha256": "a256457cde4d74fe908220d992baddafbfa9e8acf8dcd5c7f0eca4dd6d5eb4ad"
+    },
+    {
+      "name": "personal-memory",
+      "description": "Integrate partner-owned memory with authenticated user scope, consent and replay checks.",
+      "path": "content/personal-memory.md",
+      "sha256": "2bcc1796ae80395093c78f567ba8e8651b4d54e9656d348f47cb824b8a277fe4"
+    },
+    {
+      "name": "agent-release",
+      "description": "Create, review, publish and test exact agent revisions through supported CLI operations.",
+      "path": "content/agent-release.md",
+      "sha256": "161a6496a1abd8f64965640f979342c1d48fec2f934f6560ffa88b1d6f7c4bcc"
+    },
+    {
+      "name": "diagnostics",
+      "description": "Investigate setup, model availability and turn failures with bounded CLI diagnostics.",
+      "path": "content/diagnostics.md",
+      "sha256": "88ae5c1ff02dfc9e02012a9b4a84c5918bde5b68e97ab609a845d6269772b743"
     }
   ]
 }

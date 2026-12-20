@@ -15,6 +15,8 @@ Discover commands locally with `use-agent commands search "your task" --json` an
 - `personal-memory`: application-owned private records for each user.
 - `diagnostics`: setup, model and turn failures.
 - `customer-tools`, `react-ui` and `workspace`: application integration and session files.
+- `channels`: agents in Slack, Microsoft Teams and phone calls, and when to build your own bot.
+- `tool-approvals`: make an agent wait for a person's Approve or Reject before a tool acts.
 
 `skills` provides instructions for this coding assistant. `agent-skills` manages skills attached to hosted agents. Shared knowledge is not personal memory.
 

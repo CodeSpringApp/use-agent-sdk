@@ -162,6 +162,28 @@ describe("public SDK", () => {
     });
   });
 
+  test("lists and decides tool approvals with a stable default operation ID", async () => {
+    const requests: Request[] = [];
+    const client = createClient({
+      endpoint: "http://localhost:8787",
+      apiKey: "ua_test_secret",
+      fetch: async (input, init) => {
+        const request = new Request(input, init);
+        requests.push(request);
+        return request.method === "GET"
+          ? Response.json({ items: [] })
+          : Response.json({ approval: { approvalId: "a-1", status: "approved" }, turnId: "turn-2", duplicate: false }, { status: 202 });
+      },
+    });
+    const session = client.sessions.get("session-1");
+    await session.approvals.list({ status: "pending" });
+    const decided = await session.approvals.decide("a-1", { decision: "approve", digest: "d".repeat(64) });
+    expect(decided.turnId).toBe("turn-2");
+    expect(requests[0]!.url).toBe("http://localhost:8787/v1/sessions/session-1/approvals?status=pending");
+    expect(requests[1]!.url).toBe("http://localhost:8787/v1/sessions/session-1/approvals/a-1/decision");
+    expect(await requests[1]!.json()).toEqual({ operationId: "sdk:a-1:approve", decision: "approve", digest: "d".repeat(64) });
+  });
+
   test("uses the supported paginated management routes and generates operation IDs", async () => {
     const requests: Request[] = [];
     const client = createClient({

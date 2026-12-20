@@ -61,6 +61,18 @@
       "description": "Investigate setup, model availability and turn failures with bounded CLI diagnostics.",
       "path": "content/diagnostics.md",
       "sha256": "88ae5c1ff02dfc9e02012a9b4a84c5918bde5b68e97ab609a845d6269772b743"
+    },
+    {
+      "name": "channels",
+      "description": "Put agents in Slack, Microsoft Teams or phone calls, and decide when to build your own bot instead.",
+      "path": "content/channels.md",
+      "sha256": "b190cdad14f8bed260360427596b97b3615187c2f139478e8f2aadea364f2976"
+    },
+    {
+      "name": "tool-approvals",
+      "description": "Make an agent wait for a person's Approve or Reject before a tool acts, in Slack, the console or your app.",
+      "path": "content/tool-approvals.md",
+      "sha256": "1c32bdcd912e22d7505ab211b25af9cee0735b543a37fda6acb956ecfb3c6976"
     }
   ]
 }

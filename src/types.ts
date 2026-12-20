@@ -320,12 +320,13 @@ export interface ManagedAgentRevision {
   modelProfileRevisionId: string;
   maxModelSteps: number;
   maxToolCalls: number;
-  tools: Array<{ toolId: string; revisionId: string; modelName: string }>;
+  tools: Array<{ toolId: string; revisionId: string; modelName: string; approvalRequired?: true }>;
   mcpTools: Array<{
     serverId: string;
     snapshotId: string;
     sourceName: string;
     modelName: string;
+    approvalRequired?: true;
   }>;
   skills: Array<{ skillId: string; revisionId: string }>;
   knowledgeBases?: Array<{ knowledgeBaseId: string; revisionId: string }>;
@@ -340,6 +341,8 @@ export interface ManagedAgent extends ManagedAgentSummary {
   /** @deprecated Older servers only. */
   mcpToolIds?: string[];
   skillIds: string[];
+  /** Model-facing tool names that wait for a person's approval before they run. */
+  approvalRequiredTools?: string[];
   currentRevision: ManagedAgentRevision | null;
   hasUnpublishedChanges: boolean;
   knowledgeBaseIds?: string[];
@@ -362,6 +365,11 @@ export interface AgentDraftInput {
   voiceProfileId?: string | null;
   knowledgeBaseIds?: string[];
   skillIds?: string[];
+  /**
+   * Model-facing names of attached tools that must wait for a person's approval.
+   * Omit on update to keep the current marks; pass [] to remove them all.
+   */
+  approvalRequiredTools?: string[];
   assetResolver?: AgentAssetResolver | null;
 }
 
@@ -716,4 +724,59 @@ export interface ProviderModelValidation {
   capabilities: string[];
   fetchedAt: string;
   stale: boolean;
+}
+
+/** A tool call that is waiting for, or received, a person's decision. */
+export type ToolApprovalStatus = "pending" | "approved" | "rejected" | "expired";
+export type ToolApprovalDecider = "session_principal" | "workspace_admin" | "api_key" | "browser_user" | "channel_member";
+export interface ToolApproval {
+  approvalId: string;
+  sessionId: string;
+  turnId: string;
+  operationId: string;
+  toolName: string;
+  toolRevision: string;
+  /** The exact arguments that run if approved. */
+  arguments: Record<string, unknown>;
+  /** Echo this back when deciding; it binds the decision to these exact arguments. */
+  digest: string;
+  status: ToolApprovalStatus;
+  createdAt: string;
+  expiresAt: string;
+  decidedAt: string | null;
+  decidedBy: ToolApprovalDecider | null;
+  resolutionTurnId: string | null;
+}
+export interface DecideToolApprovalInput {
+  decision: "approve" | "reject";
+  digest: string;
+  /** Retrying with the same ID is safe. Defaults to one derived from the approval and decision. */
+  operationId?: string;
+}
+export interface DecideToolApprovalResponse {
+  approval: ToolApproval;
+  /** The new turn that runs the approved call (or tells the agent it was rejected). */
+  turnId: string | null;
+  duplicate: boolean;
+}
+/** `tool.approval_requested` event data. */
+export interface ToolApprovalRequestedEventData {
+  operationId: string;
+  callId: string;
+  toolName: string;
+  toolRevision: string;
+  approvalId: string;
+  modelStep: number;
+  arguments: Record<string, unknown>;
+  digest: string;
+  expiresAt: string;
+}
+/** `tool.approval_resolved` event data. */
+export interface ToolApprovalResolvedEventData {
+  approvalId: string;
+  operationId: string;
+  toolName: string;
+  decision: "approved" | "rejected" | "expired";
+  decidedBy: ToolApprovalDecider | null;
+  resolutionTurnId: string | null;
 }

@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- Tool approvals: `approvalRequiredTools` on agent drafts, `session.approvals.list()` and `session.approvals.decide()`, approval event types, the `docs/tool-approvals.md` guide and a `tool-approvals` skill. Requires a runtime with RFC 0090 tool approvals.
+- Document Slack, Microsoft Teams and phone channels in `docs/channels.md`, with a `channels` coding-assistant skill: setup, access, limits, what tools receive, and when to build your own bot.
+
 ## 0.23.0
 
 - Add offline command search and input schemas for coding assistants.

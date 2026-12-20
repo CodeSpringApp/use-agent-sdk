@@ -19,7 +19,9 @@
     "docs/screenshots",
     "README.md",
     "CHANGELOG.md",
-    "docs/cli-agent-setup.md"
+    "docs/cli-agent-setup.md",
+    "docs/channels.md",
+    "docs/tool-approvals.md"
   ],
   "exports": {
     ".": {

@@ -157,6 +157,38 @@ one must handle its absence. Local tool tests can pass `sessionId` and
 does not call the handler's `authorize` hook; test authorization with a signed
 handler request as well.
 
+### Slack, Microsoft Teams and phone channels
+
+A published agent can answer in Slack, Microsoft Teams or inbound phone calls
+without your application holding any channel token. Channels are set up in the
+console under **Channels**; there is no SDK or API-key call for them. Tools
+called from a channel turn receive a normal signed request whose subject is a
+conversation identifier, not an application user. Tools marked **Ask before
+running** show an Approve/Reject card in Slack and Teams. Channels can't yet start a
+conversation from your application. See [docs/channels.md](docs/channels.md)
+for setup, access, limits and when to build your own bot instead.
+
+### Tool approvals
+
+Mark tools an agent may only run after a person says yes, such as sending an
+email. The agent prepares the call and stops; the exact arguments wait for
+Approve or Reject in Slack, the console, or your application:
+
+```ts
+await client.agents.updateDraft("lead-replies", { ...draft, approvalRequiredTools: ["send_reply"] });
+await client.agents.publish("lead-replies");
+
+const session = client.sessions.get(sessionId);
+const { items } = await session.approvals.list({ status: "pending" });
+for (const approval of items) {
+  // Show approval.toolName and approval.arguments to the right person, then:
+  await session.approvals.decide(approval.approvalId, { decision: "approve", digest: approval.digest });
+}
+```
+
+Approving starts a new turn that runs exactly those arguments once and lets
+the agent report the result. See [docs/tool-approvals.md](docs/tool-approvals.md).
+
 ### Realtime voice and phone calls
 
 Every agent session can open a durable realtime voice connection. The same

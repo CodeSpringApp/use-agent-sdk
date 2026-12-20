@@ -4,6 +4,7 @@ import type { RuntimeContext, ProviderConnection, ModelProfile, ModelProfileRevi
 import type { ChatGPTPlanStatus, ChatGPTPlanModels, ChatGPTPlanAuthorization, ChatGPTPlanMetrics } from "./types";
 import type { CreateSessionOptions, RuntimeCapabilities, SessionWorkspace, WorkspaceFileContent } from "./types";
 import type { ProviderModelPage, ProviderModelOptions, ProviderModelValidation } from "./types";
+import type { ToolApproval, ToolApprovalStatus, DecideToolApprovalInput, DecideToolApprovalResponse } from "./types";
 import type {
   AgentDefinition,
   AgentConnection,
@@ -500,6 +501,21 @@ export class AgentSession {
       ...(options.signal === undefined ? {} : { signal: options.signal }),
     });
   }
+
+  /** Tool calls that wait for a person's decision (agents with "ask before running" tools). */
+  readonly approvals = {
+    list: (options: RequestOptions & { status?: ToolApprovalStatus } = {}): Promise<{ items: ToolApproval[] }> => {
+      const query = options.status ? `?${new URLSearchParams({ status: options.status })}` : "";
+      return this.transport.request(`/v1/sessions/${encodeURIComponent(this.id)}/approvals${query}`, requestInit(options));
+    },
+    /** Approve runs exactly the stored arguments once, in a new turn; reject tells the agent not to. */
+    decide: (approvalId: string, input: DecideToolApprovalInput, options: RequestOptions = {}): Promise<DecideToolApprovalResponse> =>
+      this.transport.request(
+        `/v1/sessions/${encodeURIComponent(this.id)}/approvals/${encodeURIComponent(approvalId)}/decision`,
+        { method: "POST", body: JSON.stringify({ operationId: input.operationId ?? `sdk:${approvalId}:${input.decision}`,
+          decision: input.decision, digest: input.digest }), ...requestInit(options) },
+      ),
+  };
 
   async cancel(turnId: string, options: RequestOptions = {}): Promise<TurnStatusResponse> {
     return this.transport.request(

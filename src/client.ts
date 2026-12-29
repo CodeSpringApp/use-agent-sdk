@@ -93,6 +93,9 @@ interface TransportOptions {
   browser: boolean;
 }
 
+/** How long a socket submit may go unanswered before it is sent over HTTP instead. */
+const SOCKET_SUBMIT_TIMEOUT_MS = 10_000;
+
 class Transport {
   readonly endpoint: string;
   readonly fetchImplementation: FetchLike;
@@ -104,6 +107,16 @@ class Transport {
     this.fetchImplementation = options.fetch
       ? fetchImplementation
       : fetchImplementation.bind(globalThis);
+  }
+
+  submitTurn(sessionId: string, content: string, options: SubmitOptions = {}): Promise<SubmitTurnResponse> {
+    const idempotencyKey = options.idempotencyKey ?? randomIdempotencyKey();
+    return this.request(`/v1/sessions/${encodeURIComponent(sessionId)}/turns`, {
+      method: "POST",
+      headers: { "Idempotency-Key": idempotencyKey },
+      body: JSON.stringify({ content, attachments: options.attachments ?? [] }),
+      ...(options.signal === undefined ? {} : { signal: options.signal }),
+    });
   }
 
   async request<T>(path: string, init: RequestInit = {}): Promise<T> {
@@ -129,6 +142,8 @@ class Transport {
   async connectSession(
     sessionId: string,
     options: AgentConnectionOptions,
+    submitOverHttp: (content: string, options: SubmitOptions) => Promise<SubmitTurnResponse> =
+      (content, submitOptions) => this.submitTurn(sessionId, content, submitOptions),
   ): Promise<AgentConnection> {
     if (!this.options.browser) {
       throw new TypeError("Browser WebSocket connections require createBrowserClient");
@@ -155,11 +170,41 @@ class Transport {
     let cursor = after;
     let opened = false;
     let settled = false;
+    // Socket submits awaiting the server's answer, by idempotency key. Each
+    // falls back to HTTP, with the same key, if the socket cannot answer it.
+    const pendingSubmits = new Map<string, { accept: (turn: SubmitTurnResponse) => void; fallBack: () => void }>();
+    const fallBackAll = () => { for (const pending of [...pendingSubmits.values()]) pending.fallBack(); };
 
     return new Promise<AgentConnection>((resolve, reject) => {
       const connection: AgentConnection = {
         get cursor() {
           return cursor;
+        },
+        submit: (content, submitOptions = {}) => {
+          const idempotencyKey = submitOptions.idempotencyKey ?? randomIdempotencyKey();
+          const withKey = { ...submitOptions, idempotencyKey };
+          // Only a socket whose ticket said so accepts submits; any other goes
+          // straight to HTTP rather than paying a refused round trip first.
+          if (issued.submit !== true || socket.readyState !== 1 || pendingSubmits.has(idempotencyKey)) {
+            return submitOverHttp(content, withKey);
+          }
+          return new Promise<SubmitTurnResponse>((accept, fail) => {
+            let done = false;
+            const finish = () => { done = true; clearTimeout(timer); pendingSubmits.delete(idempotencyKey); };
+            const fallBack = () => { if (done) return; finish(); submitOverHttp(content, withKey).then(accept, fail); };
+            const timer = setTimeout(fallBack, SOCKET_SUBMIT_TIMEOUT_MS);
+            pendingSubmits.set(idempotencyKey, { accept: (turn) => { if (done) return; finish(); accept(turn); }, fallBack });
+            submitOptions.signal?.addEventListener("abort", () => {
+              if (done) return;
+              finish();
+              fail(submitOptions.signal?.reason ?? new AgentError("Submit aborted", 0, "aborted"));
+            }, { once: true });
+            try {
+              socket.send(JSON.stringify({ type: "submit", idempotencyKey, content, attachments: submitOptions.attachments ?? [] }));
+            } catch {
+              fallBack();
+            }
+          });
         },
         close: (code = 1000, reason = "client closed") => socket.close(code, reason),
       };
@@ -181,6 +226,15 @@ class Transport {
           if (parsed.type === "event") {
             cursor = Math.max(cursor, parsed.event.id);
             options.onEvent(parsed.event);
+            return;
+          }
+          if (parsed.type === "submit.accepted") {
+            pendingSubmits.get(parsed.idempotencyKey)?.accept(parsed.turn);
+            return;
+          }
+          if (parsed.type === "submit.rejected") {
+            // Nothing was created, so the same key is safe to send over HTTP.
+            pendingSubmits.get(parsed.idempotencyKey)?.fallBack();
             return;
           }
           if (parsed.type === "replay.completed") {
@@ -208,6 +262,7 @@ class Transport {
         if (!opened) failBeforeOpen(error);
       });
       socket.addEventListener("close", (event) => {
+        fallBackAll();
         options.onClose?.(event);
         if (!opened) {
           failBeforeOpen(
@@ -485,13 +540,7 @@ export class AgentSession {
   }
 
   submit(content: string, options: SubmitOptions = {}): Promise<SubmitTurnResponse> {
-    const idempotencyKey = options.idempotencyKey ?? randomIdempotencyKey();
-    return this.transport.request(`/v1/sessions/${encodeURIComponent(this.id)}/turns`, {
-      method: "POST",
-      headers: { "Idempotency-Key": idempotencyKey },
-      body: JSON.stringify({ content, attachments: options.attachments ?? [] }),
-      ...(options.signal === undefined ? {} : { signal: options.signal }),
-    });
+    return this.transport.submitTurn(this.id, content, options);
   }
 
   events(after = 0, limit = 100, options: RequestOptions = {}): Promise<ListEventsResponse> {
@@ -972,6 +1021,22 @@ function parseWebSocketServerMessage(value: unknown): WebSocketServerMessage {
     typeof parsed.message === "string"
   ) {
     return { type: "error", code: parsed.code, message: parsed.message };
+  }
+  if (
+    parsed.type === "submit.accepted" &&
+    typeof parsed.idempotencyKey === "string" &&
+    isObject(parsed.turn) &&
+    typeof parsed.turn.turnId === "string"
+  ) {
+    return { type: "submit.accepted", idempotencyKey: parsed.idempotencyKey, turn: parsed.turn as unknown as SubmitTurnResponse };
+  }
+  if (
+    parsed.type === "submit.rejected" &&
+    typeof parsed.idempotencyKey === "string" &&
+    typeof parsed.code === "string" &&
+    typeof parsed.message === "string"
+  ) {
+    return { type: "submit.rejected", idempotencyKey: parsed.idempotencyKey, code: parsed.code, message: parsed.message };
   }
   throw new TypeError("WebSocket message is invalid");
 }

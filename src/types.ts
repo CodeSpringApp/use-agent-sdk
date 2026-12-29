@@ -94,12 +94,16 @@ export interface ListEventsResponse {
 export interface CreateWebSocketTicketResponse {
   ticket: string;
   expiresAt: string;
+  /** True when the socket this ticket opens accepts turn submits. */
+  submit?: boolean;
 }
 
 export type WebSocketServerMessage =
   | { type: "event"; event: AgentEvent }
   | { type: "replay.completed"; cursor: number; hasMore: boolean }
-  | { type: "error"; code: string; message: string };
+  | { type: "error"; code: string; message: string }
+  | { type: "submit.accepted"; idempotencyKey: string; turn: SubmitTurnResponse }
+  | { type: "submit.rejected"; idempotencyKey: string; code: string; message: string };
 
 export interface AgentWebSocketEventMap {
   open: Event;
@@ -131,6 +135,13 @@ export interface AgentConnectionOptions {
 
 export interface AgentConnection {
   readonly cursor: number;
+  /**
+   * Submits a turn over this connection, which starts it sooner than an HTTP
+   * request. Whenever the socket cannot take it (closed, not permitted, no
+   * answer in time), the same submission is sent over HTTP with the same
+   * idempotency key, so a turn is never created twice.
+   */
+  submit(content: string, options?: SubmitOptions): Promise<SubmitTurnResponse>;
   close(code?: number, reason?: string): void;
 }
 

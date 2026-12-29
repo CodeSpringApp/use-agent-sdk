@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Add `connection.submit()` to browser session connections: a turn submitted over the live socket starts sooner than one sent over HTTP. It is used only when the runtime says the socket accepts submits, and falls back to HTTP with the same idempotency key whenever the socket cannot take it. `useAgentSession().submit` uses it when its connection is live.
+
 ## 0.23.0
 
 - Add offline command search and input schemas for coding assistants.

@@ -1330,6 +1330,11 @@ class SessionStore {
     this.connection = connection;
   }
 
+  /** Over the live connection when there is one; it falls back to HTTP itself. */
+  submit(content: string, options?: SubmitOptions): Promise<SubmitTurnResponse> {
+    return this.connection ? this.connection.submit(content, options) : this.session.submit(content, options);
+  }
+
   private receiveLiveEvent(event: AgentEvent, generation: number): void {
     if (generation !== this.generation) return;
     if (event.sessionId !== this.session.id) {
@@ -1494,7 +1499,7 @@ export function useAgentSession(sessionId: string): AgentSessionResult {
     session: store.session,
     refresh: () => store.refresh(),
     submit: async (content, options) => {
-      const result = await store.session.submit(content, options);
+      const result = await store.submit(content, options);
       await store.refresh();
       return result;
     },

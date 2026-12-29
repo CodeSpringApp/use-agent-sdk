@@ -424,6 +424,57 @@ describe("public SDK", () => {
     expect(connection.cursor).toBe(6);
   });
 
+  test("submits over the session socket, and over HTTP with the same key when the socket refuses", async () => {
+    const requests: Request[] = [];
+    let ticketAllowsSubmit = true;
+    let socket: FakeWebSocket | undefined;
+    const client = createBrowserClient({
+      endpoint: "http://localhost:8787/browser",
+      getClientToken: async () => "client-token",
+      fetch: async (input, init) => {
+        const request = new Request(input, init);
+        requests.push(request);
+        if (new URL(request.url).pathname.endsWith("/websocket-tickets")) {
+          return Response.json({ ticket: "opaque-ticket", expiresAt: new Date(Date.now() + 30_000).toISOString(), submit: ticketAllowsSubmit }, { status: 201 });
+        }
+        return Response.json({ sessionId: "session-1", turnId: "turn-http", status: "queued", cursor: 3, duplicate: false }, { status: 202 });
+      },
+      webSocket: (url) => {
+        socket = new FakeWebSocket(url);
+        queueMicrotask(() => socket?.open());
+        return socket;
+      },
+    });
+    const connection = await client.sessions.get("session-1").connect({ onEvent: () => {} });
+
+    const accepted = connection.submit("hello", { idempotencyKey: "key-1" });
+    expect(JSON.parse(socket!.sent.at(-1)!)).toEqual({ type: "submit", idempotencyKey: "key-1", content: "hello", attachments: [] });
+    socket!.message({ type: "submit.accepted", idempotencyKey: "key-1",
+      turn: { sessionId: "session-1", turnId: "turn-ws", status: "queued", cursor: 2, duplicate: false } });
+    await expect(accepted).resolves.toMatchObject({ turnId: "turn-ws" });
+    expect(requests).toHaveLength(1);
+
+    const refused = connection.submit("again", { idempotencyKey: "key-2" });
+    socket!.message({ type: "submit.rejected", idempotencyKey: "key-2", code: "submit_not_permitted", message: "no" });
+    await expect(refused).resolves.toMatchObject({ turnId: "turn-http" });
+    expect(requests).toHaveLength(2);
+    expect(requests[1]!.headers.get("Idempotency-Key")).toBe("key-2");
+    expect(await requests[1]!.json()).toEqual({ content: "again", attachments: [] });
+
+    const unanswered = connection.submit("closing", { idempotencyKey: "key-3" });
+    socket!.closeFromServer();
+    await expect(unanswered).resolves.toMatchObject({ turnId: "turn-http" });
+    expect(requests[2]!.headers.get("Idempotency-Key")).toBe("key-3");
+    await expect(connection.submit("after close", { idempotencyKey: "key-4" })).resolves.toMatchObject({ turnId: "turn-http" });
+
+    // A socket whose ticket does not allow submits is never asked.
+    ticketAllowsSubmit = false;
+    const plain = await client.sessions.get("session-1").connect({ onEvent: () => {} });
+    const sentBefore = socket!.sent.length;
+    await expect(plain.submit("plain", { idempotencyKey: "key-5" })).resolves.toMatchObject({ turnId: "turn-http" });
+    expect(socket!.sent).toHaveLength(sentBefore);
+  });
+
   test("keeps typed turns on the durable voice connection", async () => {
     let socket: FakeWebSocket | undefined;
     const client = createClient({
@@ -504,6 +555,11 @@ class FakeWebSocket implements AgentWebSocket {
 
   close(): void {
     this.readyState = 3;
+  }
+
+  closeFromServer(): void {
+    this.readyState = 3;
+    this.emit("close", new CloseEvent("close", { code: 1006 }));
   }
 
   open(): void {

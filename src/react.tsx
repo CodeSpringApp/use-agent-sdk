@@ -1274,7 +1274,12 @@ export class SessionStore {
    */
   noteSubmitted(result: SubmitTurnResponse): void {
     const snapshot = this.snapshot;
-    if (!snapshot || snapshot.turns.some((turn) => turn.id === result.turnId)) return;
+    if (!snapshot) return;
+    if (snapshot.turns.some((turn) => turn.id === result.turnId)) {
+      // Fast turns can stream before the submit response returns; show them now rather than next frame.
+      if (this.publishScheduled) this.publishNow();
+      return;
+    }
     const now = new Date().toISOString();
     this.snapshot = { ...snapshot, turns: [...snapshot.turns, { id: result.turnId, status: result.status, attempt: 1, createdAt: now, updatedAt: now }] };
     this.publishNow();
@@ -2582,8 +2587,10 @@ export function AgentChat({
   const session = useAgentSession(sessionId);
   const [draft, setDraft] = useState("");
   const [submitError, setSubmitError] = useState<string | null>(null);
-  // Blocks a second send while the first request is in flight, before the turn appears.
+  // Blocks a second send while the first request is in flight, before the turn appears. The ref
+  // closes the gap before React re-renders (a double click or Enter plus click in one tick).
   const [sending, setSending] = useState(false);
+  const inFlight = useRef(false);
   const attachmentController = useAgentAttachments(attachmentAdapter);
   const isWorking =
     session.snapshot?.turns.some((turn) => turn.status === "queued" || turn.status === "running") ??
@@ -2596,7 +2603,8 @@ export function AgentChat({
     const content = draft.trim();
     const sent = attachmentController.attachments.filter((attachment) => attachment.asset);
     const assets = sent.flatMap((attachment) => attachment.asset ? [attachment.asset] : []);
-    if ((!content && assets.length === 0) || isWorking || sending || attachmentController.pending) return;
+    if ((!content && assets.length === 0) || isWorking || inFlight.current || attachmentController.pending) return;
+    inFlight.current = true;
     setSending(true);
     setDraft("");
     setSubmitError(null);
@@ -2611,6 +2619,7 @@ export function AgentChat({
       setSubmitError(normalized.message);
       onError?.(normalized);
     } finally {
+      inFlight.current = false;
       setSending(false);
     }
   };

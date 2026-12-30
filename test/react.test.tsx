@@ -16,9 +16,10 @@ import {
   paperLightTheme,
   reduceAgentMessages,
   reduceAgentToolCalls,
+  snapshotWithEvents,
   type AgentChatMessage,
 } from "../src/react";
-import type { AgentEvent } from "../src/types";
+import type { AgentEvent, SessionSnapshot } from "../src/types";
 
 const base = {
   schemaVersion: 1 as const,
@@ -121,6 +122,23 @@ describe("React SDK", () => {
     });
     expect(Object.isFrozen(createAgentAppearance())).toBe(true);
   });
+  test("applies replayed turn events newer than the fetched snapshot", () => {
+    // The snapshot was read while the turn ran; it finished before durable replay.
+    const snapshot: SessionSnapshot = {
+      sessionId: "session-1", agentRevisionId: "agent@1", createdAt: "2026-12-30T00:00:00.000Z",
+      updatedAt: "2026-12-30T00:00:01.000Z", cursor: 3,
+      turns: [{ id: "turn-1", status: "running", attempt: 1, createdAt: "2026-12-30T00:00:01.000Z", updatedAt: "2026-12-30T00:00:01.000Z" }],
+    } as SessionSnapshot;
+    const event = (id: number, type: string): AgentEvent => ({ schemaVersion: 1, id, sessionId: "session-1", turnId: "turn-1",
+      attempt: 1, type, createdAt: `2026-12-30T00:00:0${id}.000Z`, data: {} } as AgentEvent);
+    const events = [event(2, "turn.queued"), event(3, "turn.started"), event(4, "message.completed"), event(5, "turn.completed")];
+    const updated = snapshotWithEvents(snapshot, events);
+    expect(updated.turns).toEqual([expect.objectContaining({ id: "turn-1", status: "completed" })]);
+    expect(updated.cursor).toBe(5);
+    // Events the snapshot already covers do not move a turn back.
+    expect(snapshotWithEvents({ ...snapshot, cursor: 5, turns: [{ ...snapshot.turns[0]!, status: "completed" }] }, events).turns[0]!.status).toBe("completed");
+  });
+
   test("reduces durable input and retry events into visible messages", () => {
     const events: AgentEvent[] = [
       { ...base, id: 1, attempt: 0, type: "message.input", data: { content: "Hello" } },

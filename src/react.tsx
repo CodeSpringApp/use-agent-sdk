@@ -1291,7 +1291,9 @@ export class SessionStore {
 
   private transition(next: StorePhase): void {
     const previous = this.phase;
-    if (previous.kind === "syncing" || previous.kind === "connecting" || previous.kind === "live") {
+    // syncing -> connecting -> live is one attempt sharing one abort controller and socket: hand them on.
+    const continues = "abort" in next && "abort" in previous && next.abort === previous.abort;
+    if (!continues && (previous.kind === "syncing" || previous.kind === "connecting" || previous.kind === "live")) {
       previous.abort.abort();
       const connection = previous.kind === "syncing" ? null : previous.connection;
       connection?.close(1000, next.kind === "stopped" ? "no subscribers" : "reconnecting");

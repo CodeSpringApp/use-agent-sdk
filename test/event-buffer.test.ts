@@ -32,6 +32,17 @@ describe("durable event buffer", () => {
     expect(buffer.merge([event(2), event(3), event(4)]).gap).toBeUndefined();
     expect(buffer.cursor).toBe(4);
   });
+
+  test("accepts gaps in durable replay, which the server's log makes final", () => {
+    const buffer = new AgentEventBuffer();
+    // A session whose object restarted on a runtime that skipped ids: 11 is followed by 1025.
+    const result = buffer.merge([event(10), event(11), event(1025), event(1026)], { durable: true });
+    expect(result.gap).toBeUndefined();
+    expect(buffer.cursor).toBe(1026);
+    expect(buffer.events.map(({ id }) => id)).toEqual([10, 11, 1025, 1026]);
+    // Live delivery after it is still held to contiguous ids.
+    expect(buffer.merge([event(1028)]).gap).toEqual({ expected: 1027, received: 1028 });
+  });
 });
 
 function event(id: number): AgentEvent {

@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.23.1
+
+- Load sessions whose event ids have gaps. Durable replay now accepts them instead of reconnecting forever, which left a finished turn showing as still running.
+
 ## 0.23.0
 
 - Add offline command search and input schemas for coding assistants.

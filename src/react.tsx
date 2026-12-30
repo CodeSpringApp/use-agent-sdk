@@ -1258,7 +1258,7 @@ class SessionStore {
       let pages = 0;
       while (hasMore && pages < 100) {
         const page = await this.session.events(cursor, 100, { signal });
-      const merged = this.eventBuffer.merge(page.events);
+      const merged = this.eventBuffer.merge(page.events, { durable: true });
       if (merged.gap) {
         throw new AgentError(
           `Durable event gap: expected ${merged.gap.expected}, received ${merged.gap.received}`,

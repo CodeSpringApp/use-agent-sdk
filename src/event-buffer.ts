@@ -6,7 +6,14 @@ export interface AgentEventMergeResult {
   gap?: { expected: number; received: number };
 }
 
-/** Maintains the single contiguous durable cursor used by replay and live delivery. */
+/**
+ * Maintains the durable cursor used by replay and live delivery.
+ *
+ * Live events must be contiguous: a skipped id may be an event still in flight,
+ * so the caller repairs it by replaying. Replay pages come from the server's
+ * durable log, which is authoritative, so they may skip ids: some runtime
+ * versions left gaps that no event will ever fill.
+ */
 export class AgentEventBuffer {
   private ordered: AgentEvent[] = [];
   private currentCursor = 0;
@@ -19,7 +26,7 @@ export class AgentEventBuffer {
     return this.ordered;
   }
 
-  merge(incoming: readonly AgentEvent[]): AgentEventMergeResult {
+  merge(incoming: readonly AgentEvent[], options: { durable?: boolean } = {}): AgentEventMergeResult {
     const accepted: AgentEvent[] = [];
     const duplicateIds: number[] = [];
     for (const event of incoming) {
@@ -28,7 +35,7 @@ export class AgentEventBuffer {
         continue;
       }
       const expected = this.currentCursor + 1;
-      if (event.id !== expected) {
+      if (event.id !== expected && !options.durable) {
         return { accepted, duplicateIds, gap: { expected, received: event.id } };
       }
       this.ordered.push(event);

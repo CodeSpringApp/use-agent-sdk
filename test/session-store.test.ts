@@ -26,11 +26,22 @@ function fakeSession(log: AgentEvent[] = []) {
     id: "session-1",
     async get() { calls.get += 1; if (failGet) throw failGet; return snapshotOf(); },
     async events(after: number) { calls.events.push(after); return { events: log.filter((e) => e.id > after), hasMore: false, cursor: log.at(-1)?.id ?? after }; },
+    // Behaves like the real client: an aborted signal rejects or closes, and close() reports onClose.
     async connect(options: AgentConnectionOptions) {
       calls.connect.push(options.after ?? 0);
-      const connection: AgentConnection = { cursor: options.after ?? 0, close: () => { calls.closed += 1; } };
+      if (options.signal?.aborted) throw new DOMException("The operation was aborted.", "AbortError");
+      let open = true;
+      const close = () => {
+        if (!open) return;
+        open = false;
+        calls.closed += 1;
+        if (socket?.connection === connection) socket = null;
+        options.onClose?.({} as CloseEvent);
+      };
+      const connection: AgentConnection = { cursor: options.after ?? 0, close };
+      options.signal?.addEventListener("abort", close, { once: true });
       socket = { ...options, connection };
-      queueMicrotask(() => options.onReplayComplete?.(options.after ?? 0));
+      setTimeout(() => { if (open) options.onReplayComplete?.(options.after ?? 0); }, 0);
       return connection;
     },
     async submit() { return { sessionId: "session-1", turnId: "turn-2", status: "queued", cursor: 0, duplicate: false }; },
@@ -40,7 +51,8 @@ function fakeSession(log: AgentEvent[] = []) {
     session, calls,
     append(e: AgentEvent) { log.push(e); },
     push(e: AgentEvent) { log.push(e); socket?.onEvent(e); },
-    closeSocket() { socket?.onClose?.({} as CloseEvent); },
+    closeSocket() { socket?.connection.close(); },
+    get open() { return socket !== null; },
     failNextGet(error: Error | null) { failGet = error; },
   };
 }
@@ -58,7 +70,12 @@ describe("session store", () => {
     await tick(20);
     expect(state().connection).toBe("live");
     expect(state().snapshot?.turns[0]?.status).toBe("completed");
-    expect(fake.calls).toMatchObject({ get: 1, events: [0], connect: [3] });
+    expect(fake.calls).toMatchObject({ get: 1, events: [0], connect: [3], closed: 0 });
+    expect(fake.open).toBe(true);
+    // Still live a while later: nothing tore down the socket it just opened.
+    await tick(600);
+    expect(state().connection).toBe("live");
+    expect(fake.calls.connect).toEqual([3]);
   });
 
   test("submitting shows the turn at once and does not re-sync", async () => {

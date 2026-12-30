@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.23.4
+
+- Fix 0.23.3's session store never staying live: moving from syncing to connecting aborted its own socket request, and moving to live closed the socket it had just opened. Replies only appeared after a reconnect. Store tests now use a fake that honours abort and close.
+
 ## 0.23.3
 
 - The session store's connection lifecycle is one explicit state. Sending or cancelling no longer closes the socket and re-reads the session; the new turn shows as queued at once. Live events publish at most once per frame.

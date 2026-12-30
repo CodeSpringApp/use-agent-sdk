@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.23.2
+
+- Fix a finished turn showing as still running. After a message is sent the session store refreshes; a turn that completed during that refresh stayed "running" because replayed events were not applied to the fetched turns.
+
 ## 0.23.1
 
 - Load sessions whose event ids have gaps. Durable replay now accepts them instead of reconnecting forever, which left a finished turn showing as still running.

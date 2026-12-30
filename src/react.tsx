@@ -1244,7 +1244,7 @@ class SessionStore {
       if (snapshot.cursor < this.eventBuffer.cursor) this.eventBuffer.reset();
       await this.replayDurableEvents(signal);
       if (signal.aborted || generation !== this.generation) return;
-      this.publishBuffer(snapshot, "connecting");
+      this.publishBuffer(snapshotWithEvents(snapshot, this.eventBuffer.events), "connecting");
       await this.openLiveConnection(generation, signal);
     } catch (error) {
       if (signal.aborted || generation !== this.generation) return;
@@ -1431,6 +1431,23 @@ function isPermanentConnectionError(error: Error): boolean {
     error instanceof AgentError &&
     (error.status === 401 || error.status === 403 || error.status === 404)
   );
+}
+
+/**
+ * Brings a fetched snapshot up to date with events newer than it. The snapshot
+ * is read before durable replay, so a turn that finishes in between is
+ * "running" in the snapshot and "completed" only in the replayed events. The
+ * live socket resumes after those events and never sends them again.
+ */
+export function snapshotWithEvents(
+  snapshot: SessionSnapshot,
+  events: readonly AgentEvent[],
+): SessionSnapshot {
+  let current: SessionSnapshot = snapshot;
+  for (const event of events) {
+    if (event.id > snapshot.cursor) current = applyEventToSnapshot(current, event) ?? current;
+  }
+  return current;
 }
 
 function applyEventToSnapshot(

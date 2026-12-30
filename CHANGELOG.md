@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.23.5
+
+- `AgentChat`: two sends in one tick (double click, or Enter plus click) no longer create two turns. The in-flight guard is a ref, so it holds before React re-renders.
+- The session store shows a turn at once when its events arrive before the submit response, instead of one frame later.
+- Verified end to end against production with the published browser client and the store: multi-turn over one socket, a second tab, cancel, socket drop and catch-up, refresh mid-turn, a 170 s idle, client-token refresh, and `AgentChat` driven in a DOM.
+
 ## 0.23.4
 
 - Fix 0.23.3's session store never staying live: moving from syncing to connecting aborted its own socket request, and moving to live closed the socket it had just opened. Replies only appeared after a reconnect. Store tests now use a fake that honours abort and close.

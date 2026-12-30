@@ -209,12 +209,17 @@ export function McpApp({
   const [error, setError] = useState<Error | null>(null);
   const [resource, setResource] = useState<McpAppResource | null>(null);
   const [sandboxDocumentUrl, setSandboxDocumentUrl] = useState<string | null>(null);
+  // Callers often derive the descriptor during render; key it by value so a parent
+  // re-render (each streamed token) does not reload the app and reset its bridge.
+  const descriptorKey = JSON.stringify(descriptor);
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  const stableDescriptor = useMemo(() => descriptor, [descriptorKey]);
   const context = useMemo<McpAppToolContext>(() => ({
-    descriptor,
+    descriptor: stableDescriptor,
     toolName,
     ...(input === undefined ? {} : { input }),
     ...(output === undefined ? {} : { output }),
-  }), [descriptor, input, output, toolName]);
+  }), [stableDescriptor, input, output, toolName]);
 
   useEffect(() => {
     const abort = new AbortController();

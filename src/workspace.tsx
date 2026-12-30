@@ -1,4 +1,5 @@
 import type { SessionWorkspace as PlaygroundWorkspace, WorkspaceFile } from "./types";
+import { AgentError } from "./client";
 import { AgentChat, AgentMarkdown, AgentToolCall, useAgentSession, useAgentClient, useAgentTheme, type AgentChatProps } from "./react";
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { workspaceCss } from "./workspace-styles";
@@ -14,12 +15,27 @@ function useWorkspaceTheme(): CSSProperties {
   return { "--shq-canvas": theme.canvas, "--shq-fg": theme.ink, "--shq-fg-muted": theme.inkSecondary, "--shq-fg-dim": theme.inkTertiary, "--shq-line": theme.hairline, "--shq-line-hi": theme.hairline, "--shq-success": theme.statusGood, "--shq-danger": theme.statusBad, "--shq-warning": theme.statusWarn, "--shq-font-sans": theme.fontFamily, "--shq-font-mono": theme.monoFamily, color: theme.ink, background: theme.canvas, fontFamily: theme.fontFamily } as CSSProperties;
 }
 
+function workspaceTool(data: unknown): boolean {
+  const record = data && typeof data === "object" ? data as { toolName?: unknown; name?: unknown } : {};
+  const name = typeof record.toolName === "string" ? record.toolName : record.name;
+  return typeof name === "string" && name.startsWith("codespring_workspace_");
+}
+
 export type WorkbenchStatus = "Ready" | "Working" | "Stopped" | "Failed" | "Connecting" | "Reconnecting";
 /** Read files only after durable changes, on reconnect, or on explicit refresh. */
 export function useAgentWorkspace(sessionId: string) {
   const client = useAgentClient();
   const session = useAgentSession(sessionId);
-  const revision = `${session.events.filter(event => ["tool.completed", "turn.completed", "turn.failed", "turn.cancelled"].includes(event.type)).at(-1)?.id ?? 0}:${session.connection}`;
+  // Files can change only when a workspace tool finishes or a turn ends; reconnecting may have missed either.
+  const lastChange = useMemo(() => {
+    for (let index = session.events.length - 1; index >= 0; index -= 1) {
+      const event = session.events[index]!;
+      if (event.type === "turn.completed" || event.type === "turn.failed" || event.type === "turn.cancelled") return event.id;
+      if (event.type === "tool.completed" && workspaceTool(event.data)) return event.id;
+    }
+    return 0;
+  }, [session.events]);
+  const revision = `${lastChange}:${session.connection === "live"}`;
   // Changing client or session hides old contents during render, before effects run.
   const scope = useMemo(() => ({ client, sessionId }), [client, sessionId]);
   const [data, setData] = useState<{ scope: typeof scope; value: PlaygroundWorkspace } | null>(null);
@@ -37,12 +53,21 @@ export function useAgentWorkspace(sessionId: string) {
     const controller = new AbortController();
     setPending({ scope, loading: true }); setFailure(null);
     const api = client.sessions.get(sessionId).workspace;
-    void Promise.all([api.list({ signal: controller.signal }), selected === null ? Promise.resolve(null) : api.read(selected, { signal: controller.signal })])
-      .then(([snapshot, file]) => ({ ...snapshot, file }))
+    // One request returns the list and the selected file. If the file is gone, show the list and drop the selection.
+    void api.get(selected, { signal: controller.signal })
+      .catch(reason => {
+        if (selected === null || !(reason instanceof AgentError) || reason.status !== 404) throw reason;
+        return api.get(null, { signal: controller.signal });
+      })
       .then(result => {
         if (controller.signal.aborted) return;
         setData({ scope, value: result });
-        if (selected === null && result.files[0]) select(result.files[0].path);
+        const present = selected !== null && result.files.some(file => file.path === selected);
+        if (!present) {
+          const next = result.files[0]?.path ?? null;
+          // Load the first file only when nothing was chosen; a vanished selection falls back too.
+          if (next !== selected) select(next);
+        }
       })
       .catch(reason => { if (!controller.signal.aborted) setFailure({ scope, message: reason instanceof Error ? reason.message : "Files could not be loaded" }); })
       .finally(() => { if (!controller.signal.aborted) setPending({ scope, loading: false }); });

@@ -123,6 +123,7 @@ export function createAttachmentResolverHandler(
     let body: string;
     let invocation: ReturnType<typeof parseInvocation>;
     try {
+      if (Number(request.headers.get("Content-Length") ?? 0) > 16 * 1_024) throw new Error("too large");
       body = await request.text();
       if (new TextEncoder().encode(body).byteLength > 16 * 1_024) throw new Error("too large");
       invocation = parseInvocation(JSON.parse(body));

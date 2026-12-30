@@ -122,6 +122,24 @@ describe("React SDK", () => {
     });
     expect(Object.isFrozen(createAgentAppearance())).toBe(true);
   });
+  test("keeps transcript order by first appearance and finishes streaming on turn end", () => {
+    const e = (id: number, type: string, data: Record<string, unknown> = {}): AgentEvent => ({ schemaVersion: 1, id, sessionId: "s",
+      turnId: "turn-1", attempt: 1, type, createdAt: `2026-12-30T00:00:${String(id).padStart(2, "0")}.000Z`, data } as AgentEvent);
+    const events = [
+      e(1, "message.input", { content: "hi" }),
+      e(2, "tool.started", { operationId: "x", toolName: "x" }),
+      e(3, "tool.started", { operationId: "y", toolName: "y" }),
+      e(4, "tool.completed", { operationId: "y", toolName: "y" }),
+      e(5, "tool.completed", { operationId: "x", toolName: "x" }),
+      e(6, "message.started", { itemId: "m" }),
+      e(7, "message.delta", { itemId: "m", delta: "done" }),
+      e(8, "turn.completed"),
+    ];
+    expect(reduceAgentToolCalls(events).map((call) => call.id)).toEqual(["x", "y"]);
+    const messages = reduceAgentMessages(events);
+    expect(messages.map((message) => [message.role, message.eventId, message.status])).toEqual([["user", 1, "completed"], ["assistant", 6, "completed"]]);
+  });
+
   test("applies replayed turn events newer than the fetched snapshot", () => {
     // The snapshot was read while the turn ran; it finished before durable replay.
     const snapshot: SessionSnapshot = {

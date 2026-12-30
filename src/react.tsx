@@ -919,6 +919,7 @@ export interface AgentChatMessage {
   content: string;
   status: AgentMessageStatus;
   createdAt: string;
+  /** Id of the event that first produced this message; it orders the transcript and does not change. */
   eventId: number;
   usage?: AgentTokenUsage;
 }
@@ -954,6 +955,7 @@ export interface AgentToolCall {
   output?: unknown;
   error?: unknown;
   createdAt: string;
+  /** Id of the event that first produced this call; it orders the transcript and does not change. */
   eventId: number;
 }
 
@@ -1020,7 +1022,6 @@ export function reduceAgentMessages(events: readonly AgentEvent[]): AgentChatMes
         messages.set(outputId, {
           ...current,
           content: current.content + (stringField(event.data, "delta") ?? ""),
-          eventId: event.id,
         });
       }
       continue;
@@ -1036,7 +1037,7 @@ export function reduceAgentMessages(events: readonly AgentEvent[]): AgentChatMes
         content: stringField(event.data, "content") ?? current?.content ?? "",
         status: "completed",
         createdAt: current?.createdAt ?? event.createdAt,
-        eventId: event.id,
+        eventId: current?.eventId ?? event.id,
       });
       continue;
     }
@@ -1072,7 +1073,7 @@ export function reduceAgentMessages(events: readonly AgentEvent[]): AgentChatMes
           message.attempt === event.attempt
         )
         .at(-1);
-      if (current) messages.set(current.id, { ...current, usage, eventId: event.id });
+      if (current) messages.set(current.id, { ...current, usage });
       continue;
     }
 
@@ -1089,8 +1090,18 @@ export function reduceAgentMessages(events: readonly AgentEvent[]): AgentChatMes
         content: current?.content ?? "",
         status: event.type === "turn.failed" ? "failed" : "cancelled",
         createdAt: current?.createdAt ?? event.createdAt,
-        eventId: event.id,
+        eventId: current?.eventId ?? event.id,
       });
+      continue;
+    }
+
+    // A finished turn has no streaming output left, even if a message.completed was never written.
+    if (event.type === "turn.completed") {
+      for (const [id, message] of messages) {
+        if (message.turnId === event.turnId && message.status === "streaming") {
+          messages.set(id, { ...message, status: "completed" });
+        }
+      }
     }
   }
 
@@ -1159,7 +1170,7 @@ export function reduceAgentToolCalls(events: readonly AgentEvent[]): AgentToolCa
           : { error: current.error }
         : { error: failure }),
       createdAt: current?.createdAt ?? event.createdAt,
-      eventId: event.id,
+      eventId: current?.eventId ?? event.id,
     });
   }
 
@@ -1193,86 +1204,141 @@ const initialSessionState: SessionState = {
   error: null,
 };
 
-class SessionStore {
+/**
+ * The store's connection lifecycle. Every async step keeps the phase object it
+ * started in and acts only while that object is still current, so a step that
+ * outlives a stop, refresh or reconnect cannot change anything.
+ *
+ *   stopped -> syncing -> connecting -> live
+ *   syncing | connecting | live -> waiting (retryable) | failed (permanent)
+ *   waiting -> syncing
+ *   any -> stopped (last subscriber left), any -> syncing (refresh)
+ */
+type StorePhase =
+  | { readonly kind: "stopped" }
+  | { readonly kind: "syncing"; readonly abort: AbortController; readonly attempt: number }
+  | {
+      readonly kind: "connecting";
+      readonly abort: AbortController;
+      readonly attempt: number;
+      /** Set once the socket opens. */
+      connection: AgentConnection | null;
+      /** Set if the server's replay finished before the socket's open was handled. */
+      replayed: boolean;
+    }
+  | { readonly kind: "live"; readonly abort: AbortController; readonly connection: AgentConnection; readonly warning: Error | null }
+  | { readonly kind: "waiting"; readonly timer: ReturnType<typeof setTimeout>; readonly attempt: number; readonly error: Error }
+  | { readonly kind: "failed"; readonly error: Error };
+
+const connectionForPhase: Record<StorePhase["kind"], SessionState["connection"]> = {
+  stopped: "idle",
+  syncing: "connecting",
+  connecting: "connecting",
+  live: "live",
+  waiting: "reconnecting",
+  failed: "closed",
+};
+
+/** @internal Exported for tests; use useAgentSession. */
+export class SessionStore {
   private state: SessionState = initialSessionState;
   private readonly listeners = new Set<() => void>();
   private readonly eventBuffer = new AgentEventBuffer();
-  private controller: AbortController | null = null;
-  private connection: AgentConnection | null = null;
-  private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
-  private generation = 0;
-  private reconnectAttempt = 0;
+  private phase: StorePhase = { kind: "stopped" };
+  private snapshot: SessionSnapshot | null = null;
+  private publishScheduled = false;
 
   constructor(readonly session: AgentSession) {}
 
   subscribe = (listener: () => void) => {
     this.listeners.add(listener);
-    if (this.listeners.size === 1) void this.refresh();
+    if (this.listeners.size === 1) this.sync(0);
     return () => {
       this.listeners.delete(listener);
-      if (this.listeners.size === 0) {
-        this.stop();
-      }
+      if (this.listeners.size === 0) this.transition({ kind: "stopped" });
     };
   };
 
   getSnapshot = () => this.state;
   getServerSnapshot = () => initialSessionState;
 
-  private setState(state: SessionState) {
-    this.state = state;
-    for (const listener of this.listeners) listener();
+  /** Re-reads the session and reopens the live connection. */
+  async refresh(): Promise<void> {
+    await this.sync(0);
   }
 
-  async refresh() {
-    const generation = ++this.generation;
-    this.controller?.abort();
-    this.connection?.close(1000, "refreshing");
-    this.connection = null;
-    if (this.reconnectTimer) clearTimeout(this.reconnectTimer);
-    this.reconnectTimer = null;
-    this.controller = new AbortController();
-    const { signal } = this.controller;
-    this.setState({
-      ...this.state,
-      status: this.state.snapshot ? "ready" : "loading",
-      connection: "connecting",
-      error: null,
-    });
+  /**
+   * Records a turn the runtime accepted, so the chat shows it working at once.
+   * Its events arrive on the live connection and take over from here; no
+   * re-sync is needed.
+   */
+  noteSubmitted(result: SubmitTurnResponse): void {
+    const snapshot = this.snapshot;
+    if (!snapshot || snapshot.turns.some((turn) => turn.id === result.turnId)) return;
+    const now = new Date().toISOString();
+    this.snapshot = { ...snapshot, turns: [...snapshot.turns, { id: result.turnId, status: result.status, attempt: 1, createdAt: now, updatedAt: now }] };
+    this.publishNow();
+  }
+
+  dispose() {
+    this.transition({ kind: "stopped" });
+  }
+
+  /** Read through a method so checks after an await are not narrowed away. */
+  private isCurrent(phase: StorePhase): boolean {
+    return this.phase === phase;
+  }
+
+  private transition(next: StorePhase): void {
+    const previous = this.phase;
+    if (previous.kind === "syncing" || previous.kind === "connecting" || previous.kind === "live") {
+      previous.abort.abort();
+      const connection = previous.kind === "syncing" ? null : previous.connection;
+      connection?.close(1000, next.kind === "stopped" ? "no subscribers" : "reconnecting");
+    }
+    if (previous.kind === "waiting") clearTimeout(previous.timer);
+    this.phase = next;
+    this.publishNow();
+  }
+
+  private async sync(attempt: number): Promise<void> {
+    const phase = { kind: "syncing" as const, abort: new AbortController(), attempt };
+    this.transition(phase);
+    const { signal } = phase.abort;
     try {
       const snapshot = await this.session.get({ signal });
       if (snapshot.cursor < this.eventBuffer.cursor) this.eventBuffer.reset();
       await this.replayDurableEvents(signal);
-      if (signal.aborted || generation !== this.generation) return;
-      this.publishBuffer(snapshotWithEvents(snapshot, this.eventBuffer.events), "connecting");
-      await this.openLiveConnection(generation, signal);
+      if (!this.isCurrent(phase)) return;
+      this.snapshot = snapshotWithEvents(snapshot, this.eventBuffer.events);
+      const connecting: Extract<StorePhase, { kind: "connecting" }> = { kind: "connecting", abort: phase.abort, attempt, connection: null, replayed: false };
+      this.transition(connecting);
+      const connection = await this.openLiveConnection(connecting);
+      if (!this.isCurrent(connecting)) {
+        connection.close(1000, "stale connection");
+        return;
+      }
+      connecting.connection = connection;
+      if (connecting.replayed) this.transition({ kind: "live", abort: connecting.abort, connection, warning: null });
     } catch (error) {
-      if (signal.aborted || generation !== this.generation) return;
-      this.scheduleReconnect(error);
+      if (this.isCurrent(phase) || (this.phase.kind === "connecting" && this.phase.abort === phase.abort)) this.retry(error, attempt);
     }
   }
 
   private async replayDurableEvents(signal: AbortSignal): Promise<void> {
     let cursor = this.eventBuffer.cursor;
-      let hasMore = true;
-      let pages = 0;
-      while (hasMore && pages < 100) {
-        const page = await this.session.events(cursor, 100, { signal });
-      const merged = this.eventBuffer.merge(page.events, { durable: true });
-      if (merged.gap) {
-        throw new AgentError(
-          `Durable event gap: expected ${merged.gap.expected}, received ${merged.gap.received}`,
-          0,
-          "event_gap",
-        );
-      }
+    let hasMore = true;
+    let pages = 0;
+    while (hasMore && pages < 100) {
+      const page = await this.session.events(cursor, 100, { signal });
+      this.eventBuffer.merge(page.events, { durable: true });
       if (page.hasMore && page.cursor <= cursor) {
         throw new AgentError("Durable replay did not advance", 0, "replay_stalled");
       }
       cursor = this.eventBuffer.cursor;
-        hasMore = page.hasMore;
-        pages += 1;
-      }
+      hasMore = page.hasMore;
+      pages += 1;
+    }
     if (hasMore) {
       throw new AgentError(
         "Conversation history exceeds the current 10,000-event UI limit",
@@ -1282,147 +1348,114 @@ class SessionStore {
     }
   }
 
-  private async openLiveConnection(
-    generation: number,
-    signal: AbortSignal,
-  ): Promise<void> {
-    const connection = await this.session.connect({
+  private openLiveConnection(phase: Extract<StorePhase, { kind: "connecting" }>): Promise<AgentConnection> {
+    const current = () => this.isCurrent(phase) || (this.phase.kind === "live" && this.phase.abort === phase.abort);
+    return this.session.connect({
       after: this.eventBuffer.cursor,
-      signal,
-      onEvent: (event) => this.receiveLiveEvent(event, generation),
+      signal: phase.abort.signal,
+      onEvent: (event) => {
+        if (current()) this.receiveLiveEvent(event, phase.attempt);
+      },
       onReplayComplete: (cursor) => {
-        if (generation !== this.generation || signal.aborted) return;
+        if (!this.isCurrent(phase)) return;
         if (cursor > this.eventBuffer.cursor) {
-          const active = this.connection;
-          this.connection = null;
-          active?.close(1012, "repairing event gap");
-          this.scheduleReconnect(
-            new AgentError("Live replay ended ahead of the local cursor", 0, "event_gap"),
-            true,
-          );
+          this.retry(new AgentError("Live replay ended ahead of the local cursor", 0, "event_gap"), phase.attempt, true);
           return;
         }
-        this.reconnectAttempt = 0;
-        this.setState({ ...this.state, connection: "live", error: null });
+        if (phase.connection) this.transition({ kind: "live", abort: phase.abort, connection: phase.connection, warning: null });
+        else phase.replayed = true;
       },
       onError: (error) => {
-        if (generation === this.generation && !signal.aborted) {
-          this.setState({ ...this.state, error });
+        if (this.phase.kind === "live" && this.phase.abort === phase.abort) {
+          this.phase = { ...this.phase, warning: error };
+          this.publishNow();
         }
       },
       onClose: () => {
-        if (
-          generation === this.generation &&
-          !signal.aborted &&
-          this.connection !== null
-        ) {
-          this.connection = null;
-          this.scheduleReconnect(
-            new AgentError("Live connection closed", 0, "websocket_closed"),
-          );
-        }
+        if (current()) this.retry(new AgentError("Live connection closed", 0, "websocket_closed"), phase.attempt);
       },
     });
-    if (signal.aborted || generation !== this.generation) {
-      connection.close(1000, "stale connection");
-      return;
-    }
-    this.connection = connection;
   }
 
-  private receiveLiveEvent(event: AgentEvent, generation: number): void {
-    if (generation !== this.generation) return;
+  private receiveLiveEvent(event: AgentEvent, attempt: number): void {
     if (event.sessionId !== this.session.id) {
-      const active = this.connection;
-      this.connection = null;
-      active?.close(1008, "wrong session event");
-      this.setState({
-        ...this.state,
-        status: "error",
-        connection: "closed",
-        error: new AgentError("Runtime returned an event for another session", 0, "invalid_event"),
-      });
+      this.transition({ kind: "failed", error: new AgentError("Runtime returned an event for another session", 0, "invalid_event") });
       return;
     }
     const merged = this.eventBuffer.merge([event]);
-    const snapshot = merged.accepted.reduce(
-      (current, accepted) => applyEventToSnapshot(current, accepted),
-      this.state.snapshot,
-    );
-    this.publishBuffer(snapshot, this.state.connection);
+    for (const accepted of merged.accepted) this.snapshot = applyEventToSnapshot(this.snapshot, accepted);
     if (merged.gap) {
-      const active = this.connection;
-      this.connection = null;
-      active?.close(1012, "repairing event gap");
-      this.scheduleReconnect(
-        new AgentError(
-          `Live event gap: expected ${merged.gap.expected}, received ${merged.gap.received}`,
-          0,
-          "event_gap",
-        ),
+      this.retry(
+        new AgentError(`Live event gap: expected ${merged.gap.expected}, received ${merged.gap.received}`, 0, "event_gap"),
+        attempt,
         true,
       );
-    }
-  }
-
-  private publishBuffer(
-    snapshot: SessionSnapshot | null,
-    connection: SessionState["connection"],
-  ): void {
-    const events = [...this.eventBuffer.events];
-    this.setState({
-      status: snapshot ? "ready" : this.state.status,
-      connection,
-      snapshot,
-      events,
-      messages: reduceAgentMessages(events),
-      toolCalls: reduceAgentToolCalls(events),
-      error: null,
-    });
-  }
-
-  private scheduleReconnect(error: unknown, immediate = false): void {
-    if (this.listeners.size === 0) return;
-    const normalized = error instanceof Error ? error : new Error(String(error));
-    if (isPermanentConnectionError(normalized)) {
-      this.setState({
-        ...this.state,
-        status: "error",
-        connection: "closed",
-        error: normalized,
-      });
       return;
     }
-    if (this.reconnectTimer) clearTimeout(this.reconnectTimer);
-    const exponent = Math.min(this.reconnectAttempt, 5);
+    if (merged.accepted.length > 0) this.schedulePublish();
+  }
+
+  private retry(error: unknown, attempt: number, immediate = false): void {
+    if (this.listeners.size === 0) {
+      this.transition({ kind: "stopped" });
+      return;
+    }
+    const normalized = error instanceof Error ? error : new Error(String(error));
+    if (isPermanentConnectionError(normalized)) {
+      this.transition({ kind: "failed", error: normalized });
+      return;
+    }
+    // A connection that reached live resets the backoff.
+    const next = this.phase.kind === "live" ? 1 : attempt + 1;
     const delay = immediate
       ? 0
-      : Math.round(Math.min(10_000, 400 * 2 ** exponent) * (0.75 + Math.random() * 0.5));
-    this.reconnectAttempt += 1;
-    this.setState({
-      ...this.state,
-      status: this.state.snapshot ? "ready" : "error",
-      connection: "reconnecting",
-      error: this.state.snapshot ? null : normalized,
-    });
-    this.reconnectTimer = setTimeout(() => {
-      this.reconnectTimer = null;
-      void this.refresh();
+      : Math.round(Math.min(10_000, 400 * 2 ** Math.min(next - 1, 5)) * (0.75 + Math.random() * 0.5));
+    const timer = setTimeout(() => {
+      if (this.phase.kind === "waiting" && this.phase.timer === timer) void this.sync(next);
     }, delay);
+    this.transition({ kind: "waiting", timer, attempt: next, error: normalized });
   }
 
-  private stop(): void {
-    this.generation += 1;
-    this.controller?.abort();
-    this.controller = null;
-    this.connection?.close(1000, "no subscribers");
-    this.connection = null;
-    if (this.reconnectTimer) clearTimeout(this.reconnectTimer);
-    this.reconnectTimer = null;
+  /** Live events arrive one message at a time; publish them at most once per frame. */
+  private schedulePublish(): void {
+    if (this.publishScheduled) return;
+    this.publishScheduled = true;
+    const flush = () => {
+      if (!this.publishScheduled) return;
+      this.publishNow();
+    };
+    if (typeof requestAnimationFrame === "function") requestAnimationFrame(flush);
+    else setTimeout(flush, 16);
   }
 
-  dispose() {
-    this.stop();
+  private publishNow(): void {
+    this.publishScheduled = false;
+    const phase = this.phase;
+    const events = this.eventBuffer.events;
+    const error = phase.kind === "failed" ? phase.error
+      : phase.kind === "live" ? phase.warning
+      : phase.kind === "waiting" && !this.snapshot ? phase.error
+      : null;
+    const status: SessionState["status"] = this.snapshot ? "ready"
+      : phase.kind === "failed" || phase.kind === "waiting" ? "error"
+      : phase.kind === "stopped" ? this.state.status
+      : "loading";
+    const eventsChanged = events.length !== this.state.events.length || events.at(-1) !== this.state.events.at(-1);
+    const nextEvents = eventsChanged ? [...events] : this.state.events;
+    this.setState({
+      status,
+      connection: connectionForPhase[phase.kind],
+      snapshot: this.snapshot,
+      events: nextEvents,
+      messages: eventsChanged ? reduceAgentMessages(nextEvents) : this.state.messages,
+      toolCalls: eventsChanged ? reduceAgentToolCalls(nextEvents) : this.state.toolCalls,
+      error,
+    });
+  }
+
+  private setState(state: SessionState) {
+    this.state = state;
+    for (const listener of this.listeners) listener();
   }
 }
 
@@ -1510,14 +1543,14 @@ export function useAgentSession(sessionId: string): AgentSessionResult {
     ...state,
     session: store.session,
     refresh: () => store.refresh(),
+    // Turn events arrive on the live connection; submitting or cancelling needs no re-sync.
     submit: async (content, options) => {
       const result = await store.session.submit(content, options);
-      await store.refresh();
+      store.noteSubmitted(result);
       return result;
     },
     cancel: async (turnId) => {
       await store.session.cancel(turnId);
-      await store.refresh();
     },
   };
 }
@@ -2169,7 +2202,8 @@ export interface AgentAttachmentController {
   addFiles: (files: readonly File[]) => void;
   retry: (id: string) => void;
   remove: (id: string) => void;
-  clear: () => void;
+  /** Forgets attachments without deleting their uploads: all of them, or only `ids` (for example, the ones just sent). */
+  clear: (ids?: readonly string[]) => void;
 }
 
 export function useAgentAttachments(
@@ -2243,14 +2277,16 @@ export function useAgentAttachments(
     setAttachments((current) => current.filter((candidate) => candidate.id !== id));
   };
 
-  const clear = () => {
+  const clear = (ids?: readonly string[]) => {
+    const selected = ids === undefined ? null : new Set(ids);
     for (const attachment of latest.current) {
+      if (selected && !selected.has(attachment.id)) continue;
       controllers.current.get(attachment.id)?.abort();
+      controllers.current.delete(attachment.id);
+      files.current.delete(attachment.id);
       URL.revokeObjectURL(attachment.previewUrl);
     }
-    controllers.current.clear();
-    files.current.clear();
-    setAttachments([]);
+    setAttachments((current) => selected ? current.filter((attachment) => !selected.has(attachment.id)) : []);
   };
 
   useEffect(() => () => {
@@ -2544,6 +2580,8 @@ export function AgentChat({
   const session = useAgentSession(sessionId);
   const [draft, setDraft] = useState("");
   const [submitError, setSubmitError] = useState<string | null>(null);
+  // Blocks a second send while the first request is in flight, before the turn appears.
+  const [sending, setSending] = useState(false);
   const attachmentController = useAgentAttachments(attachmentAdapter);
   const isWorking =
     session.snapshot?.turns.some((turn) => turn.status === "queued" || turn.status === "running") ??
@@ -2554,18 +2592,24 @@ export function AgentChat({
 
   const submit = async () => {
     const content = draft.trim();
-    const assets = attachmentController.readyAssets;
-    if ((!content && assets.length === 0) || isWorking || attachmentController.pending) return;
+    const sent = attachmentController.attachments.filter((attachment) => attachment.asset);
+    const assets = sent.flatMap((attachment) => attachment.asset ? [attachment.asset] : []);
+    if ((!content && assets.length === 0) || isWorking || sending || attachmentController.pending) return;
+    setSending(true);
     setDraft("");
     setSubmitError(null);
     try {
       await session.submit(content, { attachments: assets });
-      attachmentController.clear();
+      // Files added while sending stay in the composer.
+      attachmentController.clear(sent.map((attachment) => attachment.id));
     } catch (error) {
-      setDraft(content);
+      // Keep anything typed while the request was in flight.
+      setDraft((current) => current.trim() ? current : content);
       const normalized = error instanceof Error ? error : new Error(String(error));
       setSubmitError(normalized.message);
       onError?.(normalized);
+    } finally {
+      setSending(false);
     }
   };
 
@@ -2640,7 +2684,7 @@ export function AgentChat({
             value={draft}
             onChange={setDraft}
             onSubmit={submit}
-            disabled={isWorking}
+            disabled={isWorking || sending}
             error={submitError ?? session.error?.message ?? null}
             leadingActions={composerLeadingActions}
             trailingActions={composerTrailingActions}

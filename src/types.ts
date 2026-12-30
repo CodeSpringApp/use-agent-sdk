@@ -110,6 +110,8 @@ export interface AgentWebSocketEventMap {
 
 export interface AgentWebSocket {
   readonly readyState: number;
+  /** Set to "arraybuffer" for voice calls when supported, so audio arrives in order with control messages. */
+  binaryType?: string;
   addEventListener<K extends keyof AgentWebSocketEventMap>(
     type: K,
     listener: (event: AgentWebSocketEventMap[K]) => void,

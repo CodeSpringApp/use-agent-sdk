@@ -307,6 +307,11 @@ export function createToolHandler(
             output: normalizeJsonOutput(output),
           };
         } catch (error) {
+          // A failure caused by this delivery being aborted says nothing about the tool:
+          // keep it retryable so the store drops it and a redelivery runs the tool again.
+          if (request.signal.aborted) {
+            return { ok: false, operationId: invocation.operationId, error: { code: "tool_execution_aborted", message: "Tool execution was aborted", retryable: true } };
+          }
           return failureResult(invocation.operationId, error);
         }
       }), invocation.operationId);

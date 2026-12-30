@@ -82,7 +82,8 @@ export class AgentError extends Error {
 
 interface TokenProvider {
   get: () => Promise<string>;
-  invalidate: () => boolean;
+  /** Drops `rejected` if it is still the cached token; true when a retry may get a different one. */
+  invalidate: (rejected: string) => boolean;
 }
 
 interface TransportOptions {
@@ -107,9 +108,9 @@ class Transport {
   }
 
   async request<T>(path: string, init: RequestInit = {}): Promise<T> {
-    let response = await this.fetchWithToken(path, init);
-    if (response.status === 401 && this.options.token.invalidate()) {
-      response = await this.fetchWithToken(path, init);
+    let { response, token } = await this.fetchWithToken(path, init);
+    if (response.status === 401 && this.options.token.invalidate(token)) {
+      ({ response } = await this.fetchWithToken(path, init));
     }
     const requestId = response.headers.get("x-request-id") ?? undefined;
     const payload = await readJson(response);
@@ -186,7 +187,8 @@ class Transport {
           if (parsed.type === "replay.completed") {
             cursor = Math.max(cursor, parsed.cursor);
             if (parsed.hasMore) {
-              socket.send(JSON.stringify({ type: "replay", after: cursor }));
+              // Page from the replay's own cursor: a live event received meanwhile can be ahead of it.
+              socket.send(JSON.stringify({ type: "replay", after: parsed.cursor }));
             } else {
               options.onReplayComplete?.(cursor);
             }
@@ -207,7 +209,10 @@ class Transport {
         options.onError?.(error);
         if (!opened) failBeforeOpen(error);
       });
+      const signal = options.signal;
+      const closeForAbort = () => socket.close(1000, "request aborted");
       socket.addEventListener("close", (event) => {
+        signal?.removeEventListener("abort", closeForAbort);
         options.onClose?.(event);
         if (!opened) {
           failBeforeOpen(
@@ -219,11 +224,8 @@ class Transport {
           );
         }
       });
-      if (options.signal) {
-        const closeForAbort = () => socket.close(1000, "request aborted");
-        if (options.signal.aborted) closeForAbort();
-        else options.signal.addEventListener("abort", closeForAbort, { once: true });
-      }
+      if (signal?.aborted) closeForAbort();
+      else signal?.addEventListener("abort", closeForAbort, { once: true });
     });
   }
 
@@ -256,6 +258,7 @@ class Transport {
     socketUrl.searchParams.set("ticket", issued.ticket);
     const createSocket = this.options.webSocket ?? defaultWebSocketFactory;
     const socket = createSocket(socketUrl.toString());
+    if ("binaryType" in socket) socket.binaryType = "arraybuffer";
     let state = issued.state;
     let opened = false;
     let settled = false;
@@ -355,12 +358,13 @@ class Transport {
     });
   }
 
-  private async fetchWithToken(path: string, init: RequestInit): Promise<Response> {
+  private async fetchWithToken(path: string, init: RequestInit): Promise<{ response: Response; token: string }> {
     const headers = new Headers(init.headers);
+    const token = await this.options.token.get();
     headers.set("Accept", "application/json");
-    headers.set("Authorization", `Bearer ${await this.options.token.get()}`);
+    headers.set("Authorization", `Bearer ${token}`);
     if (init.body !== undefined) headers.set("Content-Type", "application/json");
-    return this.fetchImplementation(`${this.endpoint}${path}`, { ...init, headers });
+    return { response: await this.fetchImplementation(`${this.endpoint}${path}`, { ...init, headers }), token };
   }
 }
 
@@ -406,8 +410,9 @@ class CachedTokenProvider implements TokenProvider {
     }
   };
 
-  invalidate = () => {
-    this.cached = undefined;
+  invalidate = (rejected: string) => {
+    // A concurrent request may already have replaced the rejected token.
+    if (this.cached?.token === rejected) this.cached = undefined;
     return true;
   };
 
@@ -420,10 +425,11 @@ class CachedTokenProvider implements TokenProvider {
       (typeof loaded === "string" ? undefined : explicitExpiry(loaded.expiresAt)) ??
       jwtExpiry(token) ??
       now + this.fallbackTtlMs;
+    // Measured from now, so a token that looks expired under a skewed local clock is still reused briefly.
     const lifetime = Math.max(1_000, expiry - now);
     this.cached = {
       token,
-      refreshAt: expiry - Math.min(this.refreshSkewMs, Math.max(500, lifetime / 2)),
+      refreshAt: now + lifetime - Math.min(this.refreshSkewMs, Math.max(500, lifetime / 2)),
     };
     return token;
   }
@@ -471,6 +477,9 @@ export class AgentSession {
   readonly workspace = {
     list: (options: RequestOptions = {}): Promise<SessionWorkspace> =>
       this.transport.request(`/v1/sessions/${encodeURIComponent(this.id)}/workspace`, requestInit(options)),
+    /** The file list and, when `path` is given, that file's contents, in one request. */
+    get: (path: string | null, options: RequestOptions = {}): Promise<SessionWorkspace> =>
+      this.transport.request(`/v1/sessions/${encodeURIComponent(this.id)}/workspace${path === null ? "" : `?${new URLSearchParams({ path })}`}`, requestInit(options)),
     read: async (path: string, options: RequestOptions = {}): Promise<WorkspaceFileContent> => {
       const result = await this.transport.request<SessionWorkspace>(`/v1/sessions/${encodeURIComponent(this.id)}/workspace?${new URLSearchParams({ path })}`, requestInit(options));
       if (!result.file) throw new Error("Workspace response did not contain the requested file");

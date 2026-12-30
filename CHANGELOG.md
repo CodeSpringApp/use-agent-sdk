@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.23.3
+
+- The session store's connection lifecycle is one explicit state. Sending or cancelling no longer closes the socket and re-reads the session; the new turn shows as queued at once. Live events publish at most once per frame.
+- `AgentChat` blocks a second send while the first is in flight. Files added and text typed while sending are kept.
+- Transcript items keep their place: `eventId` on messages and tool calls is now the first event that produced them, not the latest update.
+- A turn that ends without `message.completed` no longer leaves its message streaming, which hid the thinking indicator for later turns.
+- MCP apps no longer reload on every parent render.
+- `useAgentWorkspace` fetches the list and the selected file in one request (new `workspace.get`), refreshes only after workspace tools or turn ends, and recovers when the selected file is deleted.
+- Tool handlers: a failure caused by an aborted delivery is retryable, so a redelivery runs the tool again instead of replaying the failure for 10 minutes.
+- Browser client: a 401 for a token another request already replaced does not mint another; tokens are reused under a skewed clock; voice audio is received as `ArrayBuffer` so it stays in order with control messages; socket replay pages from the replay cursor; the abort listener is removed when a socket closes.
+- `useAgentAttachments().clear(ids)` forgets only the given attachments.
+
 ## 0.23.2
 
 - Fix a finished turn showing as still running. After a message is sent the session store refreshes; a turn that completed during that refresh stayed "running" because replayed events were not applied to the fetched turns.

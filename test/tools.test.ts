@@ -63,6 +63,36 @@ describe("customer-hosted tools", () => {
     expect(calls).toBe(1);
   });
 
+  it("runs a redelivery again when the first delivery was aborted", async () => {
+    const signing = await signingFixture();
+    let calls = 0;
+    const lookup = defineTool<{ customerId: string }, { name: string }>({
+      name: "lookup_customer",
+      revision: "2026-08-30.1",
+      description: "Look up a customer by ID.",
+      inputSchema: { type: "object", properties: { customerId: { type: "string" } }, required: ["customerId"], additionalProperties: false },
+      async execute(_input, context) {
+        calls += 1;
+        if (calls === 1) {
+          await new Promise((resolve) => context.signal.addEventListener("abort", resolve, { once: true }));
+          throw context.signal.reason;
+        }
+        return { name: "Ada" };
+      },
+    });
+    const handler = createToolHandler({ endpoint, issuer, jwks: signing.jwks, executionStore: createMemoryToolExecutionStore(), tools: [lookup] });
+    const invocation = fixtureInvocation();
+    const abort = new AbortController();
+    const signed = await signedRequest(signing.privateKey, invocation);
+    const first = handler(new Request(signed, { signal: abort.signal }));
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    abort.abort();
+    expect(await (await first).json()).toMatchObject({ ok: false, error: { retryable: true } });
+    const retried = await handler(await signedRequest(signing.privateKey, invocation));
+    expect(await retried.json()).toEqual({ ok: true, operationId: invocation.operationId, output: { name: "Ada" } });
+    expect(calls).toBe(2);
+  });
+
   it("rechecks authorization before replaying a completed operation", async () => {
     const signing = await signingFixture();
     let allowed = true;

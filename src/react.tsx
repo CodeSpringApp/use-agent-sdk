@@ -919,6 +919,7 @@ export interface AgentChatMessage {
   content: string;
   status: AgentMessageStatus;
   createdAt: string;
+  /** Id of the event that first produced this message; it orders the transcript and does not change. */
   eventId: number;
   usage?: AgentTokenUsage;
 }
@@ -954,6 +955,7 @@ export interface AgentToolCall {
   output?: unknown;
   error?: unknown;
   createdAt: string;
+  /** Id of the event that first produced this call; it orders the transcript and does not change. */
   eventId: number;
 }
 
@@ -1020,7 +1022,6 @@ export function reduceAgentMessages(events: readonly AgentEvent[]): AgentChatMes
         messages.set(outputId, {
           ...current,
           content: current.content + (stringField(event.data, "delta") ?? ""),
-          eventId: event.id,
         });
       }
       continue;
@@ -1036,7 +1037,7 @@ export function reduceAgentMessages(events: readonly AgentEvent[]): AgentChatMes
         content: stringField(event.data, "content") ?? current?.content ?? "",
         status: "completed",
         createdAt: current?.createdAt ?? event.createdAt,
-        eventId: event.id,
+        eventId: current?.eventId ?? event.id,
       });
       continue;
     }
@@ -1072,7 +1073,7 @@ export function reduceAgentMessages(events: readonly AgentEvent[]): AgentChatMes
           message.attempt === event.attempt
         )
         .at(-1);
-      if (current) messages.set(current.id, { ...current, usage, eventId: event.id });
+      if (current) messages.set(current.id, { ...current, usage });
       continue;
     }
 
@@ -1089,8 +1090,18 @@ export function reduceAgentMessages(events: readonly AgentEvent[]): AgentChatMes
         content: current?.content ?? "",
         status: event.type === "turn.failed" ? "failed" : "cancelled",
         createdAt: current?.createdAt ?? event.createdAt,
-        eventId: event.id,
+        eventId: current?.eventId ?? event.id,
       });
+      continue;
+    }
+
+    // A finished turn has no streaming output left, even if a message.completed was never written.
+    if (event.type === "turn.completed") {
+      for (const [id, message] of messages) {
+        if (message.turnId === event.turnId && message.status === "streaming") {
+          messages.set(id, { ...message, status: "completed" });
+        }
+      }
     }
   }
 
@@ -1159,7 +1170,7 @@ export function reduceAgentToolCalls(events: readonly AgentEvent[]): AgentToolCa
           : { error: current.error }
         : { error: failure }),
       createdAt: current?.createdAt ?? event.createdAt,
-      eventId: event.id,
+      eventId: current?.eventId ?? event.id,
     });
   }
 
@@ -2191,7 +2202,8 @@ export interface AgentAttachmentController {
   addFiles: (files: readonly File[]) => void;
   retry: (id: string) => void;
   remove: (id: string) => void;
-  clear: () => void;
+  /** Forgets attachments without deleting their uploads: all of them, or only `ids` (for example, the ones just sent). */
+  clear: (ids?: readonly string[]) => void;
 }
 
 export function useAgentAttachments(
@@ -2265,14 +2277,16 @@ export function useAgentAttachments(
     setAttachments((current) => current.filter((candidate) => candidate.id !== id));
   };
 
-  const clear = () => {
+  const clear = (ids?: readonly string[]) => {
+    const selected = ids === undefined ? null : new Set(ids);
     for (const attachment of latest.current) {
+      if (selected && !selected.has(attachment.id)) continue;
       controllers.current.get(attachment.id)?.abort();
+      controllers.current.delete(attachment.id);
+      files.current.delete(attachment.id);
       URL.revokeObjectURL(attachment.previewUrl);
     }
-    controllers.current.clear();
-    files.current.clear();
-    setAttachments([]);
+    setAttachments((current) => selected ? current.filter((attachment) => !selected.has(attachment.id)) : []);
   };
 
   useEffect(() => () => {
@@ -2566,6 +2580,8 @@ export function AgentChat({
   const session = useAgentSession(sessionId);
   const [draft, setDraft] = useState("");
   const [submitError, setSubmitError] = useState<string | null>(null);
+  // Blocks a second send while the first request is in flight, before the turn appears.
+  const [sending, setSending] = useState(false);
   const attachmentController = useAgentAttachments(attachmentAdapter);
   const isWorking =
     session.snapshot?.turns.some((turn) => turn.status === "queued" || turn.status === "running") ??
@@ -2576,18 +2592,24 @@ export function AgentChat({
 
   const submit = async () => {
     const content = draft.trim();
-    const assets = attachmentController.readyAssets;
-    if ((!content && assets.length === 0) || isWorking || attachmentController.pending) return;
+    const sent = attachmentController.attachments.filter((attachment) => attachment.asset);
+    const assets = sent.flatMap((attachment) => attachment.asset ? [attachment.asset] : []);
+    if ((!content && assets.length === 0) || isWorking || sending || attachmentController.pending) return;
+    setSending(true);
     setDraft("");
     setSubmitError(null);
     try {
       await session.submit(content, { attachments: assets });
-      attachmentController.clear();
+      // Files added while sending stay in the composer.
+      attachmentController.clear(sent.map((attachment) => attachment.id));
     } catch (error) {
-      setDraft(content);
+      // Keep anything typed while the request was in flight.
+      setDraft((current) => current.trim() ? current : content);
       const normalized = error instanceof Error ? error : new Error(String(error));
       setSubmitError(normalized.message);
       onError?.(normalized);
+    } finally {
+      setSending(false);
     }
   };
 
@@ -2662,7 +2684,7 @@ export function AgentChat({
             value={draft}
             onChange={setDraft}
             onSubmit={submit}
-            disabled={isWorking}
+            disabled={isWorking || sending}
             error={submitError ?? session.error?.message ?? null}
             leadingActions={composerLeadingActions}
             trailingActions={composerTrailingActions}

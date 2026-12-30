@@ -78,6 +78,34 @@ describe("public SDK", () => {
     expect(requests).toBe(2);
   });
 
+  test("a 401 for a token already replaced does not mint another", async () => {
+    let tokenLoads = 0;
+    const seen: string[] = [];
+    let releaseFirst!: () => void;
+    const firstHeld = new Promise<void>((resolve) => { releaseFirst = resolve; });
+    const client = createBrowserClient({
+      endpoint: "http://localhost:8787",
+      getClientToken: async () => ({ token: `client-token-${++tokenLoads}`, expiresAt: Date.now() + 300_000 }),
+      fetch: async (_url, init) => {
+        const token = new Headers(init?.headers).get("Authorization")!;
+        seen.push(token);
+        // Token 1 is rejected; request A is held so request B refreshes first.
+        if (token.endsWith("-1")) {
+          if (seen.length === 1) await firstHeld;
+          return Response.json({ error: { code: "invalid_token" } }, { status: 401 });
+        }
+        return Response.json({ sessionId: "s", agentRevisionId: "a@1", createdAt: "", updatedAt: "", cursor: 0, turns: [] });
+      },
+    });
+    const session = client.sessions.get("s");
+    const first = session.get();
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    await session.get();
+    releaseFirst();
+    await first;
+    expect(tokenLoads).toBe(2);
+  });
+
   test("session creation authenticates and uses the agent revision", async () => {
     const requests: Request[] = [];
     const client = createClient({
